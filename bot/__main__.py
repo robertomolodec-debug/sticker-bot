@@ -4,6 +4,7 @@ import logging
 
 import uvicorn
 from aiogram import Bot, Dispatcher
+from aiogram.types import MenuButtonDefault, MenuButtonWebApp, WebAppInfo
 
 from .api import create_app
 from .config import load_settings
@@ -16,6 +17,15 @@ async def main() -> None:
     bot = Bot(settings.bot_token)
     me = await bot.get_me()
     logging.info("Бот @%s, студия: %s", me.username, settings.studio_link or "не подключена")
+
+    # Кнопка меню рядом с полем ввода всегда ведёт на актуальный адрес студии,
+    # даже если адрес сервера сменился и старые кнопки в чате устарели.
+    if settings.studio_link:
+        await bot.set_chat_menu_button(
+            menu_button=MenuButtonWebApp(text="Studio", web_app=WebAppInfo(url=settings.studio_link))
+        )
+    else:
+        await bot.set_chat_menu_button(menu_button=MenuButtonDefault())
 
     dp = Dispatcher()
     dp.include_router(build_router(settings))
