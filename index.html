@@ -529,17 +529,23 @@ $('b-zip').onclick = async () => {
   download(await zip.generateAsync({ type: 'blob' }), `stickers_${S.mode}_${S.cols}x${S.rows}.zip`);
 };
 $('b-send').onclick = async () => {
-  if (!API) { toast('Бэкенд бота ещё не подключён'); return; }
+  if (!API) { toast('Нет связи с ботом: отправь ему /start и открой студию новой кнопкой'); return; }
+  const btn = $('b-send'); btn.disabled = true; toast('Отправляю…');
   const fd = new FormData();
   fd.append('init_data', (tg && tg.initData) || '');
   fd.append('manifest', JSON.stringify(manifest()));
   fd.append('settings', JSON.stringify({ dark: S.dark, rec: S.rec, sort: S.sort }));
   for (let i = 0; i < TILES.length; i++) fd.append('tiles', await toBlob(TILES[i].canvas), tileName(i, TILES[i]));
   try {
-    const r = await fetch(API.replace(/\/$/, '') + '/api/stickers/upload', { method: 'POST', body: fd });
+    let r;
+    for (let attempt = 1; ; attempt++) { // сеть до бота может моргнуть: пробуем до трёх раз
+      try { r = await fetch(API.replace(/\/$/, '') + '/api/stickers/upload', { method: 'POST', body: fd }); break; }
+      catch (e) { if (attempt >= 3) throw new Error('нет связи с ботом, попробуй ещё раз'); await new Promise(res => setTimeout(res, 700)); }
+    }
     if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(typeof j.detail === 'string' ? j.detail : r.status); }
     toast('Отправлено в бота ✓'); setTimeout(() => tg && tg.close(), 900);
   } catch (e) { toast('Ошибка отправки: ' + e.message); }
+  finally { btn.disabled = false; }
 };
 
 /* ---------- merge ---------- */
