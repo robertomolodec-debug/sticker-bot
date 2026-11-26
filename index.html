@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Sticker Studio</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Rajdhani:wght@400;500;600;700&display=swap');
+:root{--bg:#030306;--card:rgba(8,8,16,0.75);--border:rgba(140,80,255,0.12);--text:#c8c8d8;--text2:#6a6a88;--accent:#8b5cf6;--accent2:#c084fc;--neon:#a78bfa;--glow:0 0 8px rgba(167,139,250,0.4);--radius:10px;
+  --tg-dark:#0e1621;--tg-dark-bubble:#182533;--tg-light:#dfe7ee;--tg-light-bubble:#ffffff}
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{min-height:100%;overflow-x:hidden}
+body{font-family:'Rajdhani',sans-serif;background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
+#scanlines{position:fixed;inset:0;z-index:0;pointer-events:none;background:repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(255,255,255,0.012) 2px,rgba(255,255,255,0.012) 4px)}
+#top-glow{position:fixed;top:0;left:0;width:100%;height:40%;z-index:0;pointer-events:none;background:radial-gradient(ellipse at 50% -10%,rgba(139,92,246,0.10) 0%,transparent 70%)}
+.wrap{position:relative;z-index:2;max-width:560px;margin:0 auto;padding:16px 16px 100px}
+
+.header{text-align:center;padding:16px 0 18px}
+.header h1{font-family:'Share Tech Mono',monospace;font-size:20px;font-weight:400;color:var(--neon);text-shadow:var(--glow);letter-spacing:2px;text-transform:uppercase}
+.header h1::after{content:'';display:block;width:50px;height:1px;background:linear-gradient(90deg,transparent,var(--accent),transparent);margin:10px auto 0}
+.header p{color:var(--text2);font-size:11px;margin-top:6px;letter-spacing:1.5px;text-transform:uppercase;font-family:'Share Tech Mono',monospace}
+.back-btn{display:inline-flex;font-family:'Share Tech Mono',monospace;color:var(--text2);font-size:11px;letter-spacing:1px;text-transform:uppercase;cursor:pointer;padding:8px 0;text-decoration:none}
+
+.tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:6px}
+.tab{padding:9px 4px;text-align:center;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);font-family:'Share Tech Mono',monospace;font-size:10px;letter-spacing:1px;text-transform:uppercase;cursor:pointer;color:var(--text2)}
+.tab.active{border-color:var(--accent);color:var(--neon);box-shadow:0 0 8px rgba(139,92,246,0.15)}
+.pane{display:none}.pane.active{display:block}
+
+.section-title{font-family:'Share Tech Mono',monospace;font-size:10px;color:var(--text2);text-transform:uppercase;letter-spacing:2px;margin:18px 0 8px;padding-left:2px}
+.section-title::before{content:'// ';color:var(--accent)}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px;margin-bottom:10px;backdrop-filter:blur(8px)}
+.row{display:flex;gap:8px;align-items:center}
+.row>*{flex:1}
+
+.slider-group{margin-bottom:12px}
+.slider-group:last-child{margin-bottom:0}
+.slider-label{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px}
+.slider-label span{font-size:13px;font-weight:500}
+.slider-label .val{font-family:'Share Tech Mono',monospace;font-size:11px;color:var(--neon);min-width:34px;text-align:right}
+input[type="range"]{-webkit-appearance:none;appearance:none;width:100%;height:3px;border-radius:1px;background:rgba(255,255,255,0.08);outline:none}
+input[type="range"]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:2px;background:var(--accent);cursor:pointer;box-shadow:0 0 10px rgba(139,92,246,0.5);border:1px solid var(--accent2)}
+input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;background:var(--accent);border:1px solid var(--accent2)}
+
+.chips{display:flex;gap:5px;flex-wrap:wrap}
+.chip{padding:6px 11px;border-radius:3px;border:1px solid var(--border);font-family:'Share Tech Mono',monospace;font-size:10px;letter-spacing:.5px;cursor:pointer;white-space:nowrap;color:var(--text2);user-select:none}
+.chip.active{background:rgba(139,92,246,0.14);border-color:var(--accent);color:var(--neon)}
+
+.toggle{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;cursor:pointer;user-select:none}
+.toggle+.toggle{border-top:1px solid var(--border)}
+.toggle .t{font-size:14px;font-weight:600}
+.toggle .d{font-size:11px;color:var(--text2);line-height:1.35;margin-top:2px}
+.sw{flex:0 0 36px;height:20px;border-radius:10px;background:rgba(255,255,255,0.08);position:relative;transition:background .15s;border:1px solid var(--border)}
+.sw::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--text2);transition:all .15s}
+.toggle.on .sw{background:rgba(139,92,246,0.35);border-color:var(--accent)}
+.toggle.on .sw::after{left:18px;background:var(--accent2)}
+
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;padding:12px;border:none;border-radius:var(--radius);font-family:'Rajdhani',sans-serif;font-size:13px;font-weight:600;cursor:pointer;letter-spacing:.5px;text-transform:uppercase;transition:transform .1s}
+.btn:active{transform:scale(.97)}
+.btn-primary{background:var(--accent);color:#fff;box-shadow:0 0 12px rgba(139,92,246,0.25);border:1px solid var(--accent2)}
+.btn-secondary{background:transparent;color:var(--text);border:1px solid var(--border)}
+.btn-row{display:flex;gap:8px;margin-top:8px}.btn-row .btn{flex:1}
+.btn[disabled]{opacity:.4;pointer-events:none}
+
+.drop{display:block;border:1px dashed rgba(167,139,250,0.35);border-radius:var(--radius);padding:22px 12px;text-align:center;cursor:pointer;background:rgba(6,6,14,0.6);position:relative}
+.drop input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.drop .big{font-size:26px}
+.drop .lbl{font-family:'Share Tech Mono',monospace;font-size:11px;color:var(--text2);margin-top:6px;letter-spacing:1px}
+.drop.has{padding:8px}
+.drop img{max-width:100%;max-height:140px;border-radius:6px;display:block;margin:0 auto}
+
+.preview{border-radius:var(--radius);padding:14px;transition:background .2s}
+.preview.dark{background:var(--tg-dark)}
+.preview.light{background:var(--tg-light)}
+.bubble{display:inline-block;max-width:100%;border-radius:14px;padding:8px}
+.preview.dark .bubble{background:var(--tg-dark-bubble)}
+.preview.light .bubble{background:var(--tg-light-bubble)}
+.grid{display:grid;gap:2px}
+.grid canvas{width:100%;height:auto;display:block;image-rendering:auto}
+.grid.sticker{gap:6px}
+.meta{font-family:'Share Tech Mono',monospace;font-size:10px;color:var(--text2);margin-top:8px;line-height:1.6}
+.meta b{color:var(--neon);font-weight:400}
+.hint{color:var(--text2);font-size:11px;line-height:1.5;margin-top:8px}
+.warn{color:#f0b35a}
+.merge-out{display:flex;justify-content:center}
+.merge-out canvas{width:220px;height:220px;background:repeating-conic-gradient(#1a1a26 0 25%,#11111a 0 50%) 0 0/16px 16px;border-radius:8px}
+
+.toast{position:fixed;bottom:40px;left:50%;transform:translateX(-50%) translateY(20px);background:rgba(8,8,16,0.95);border:1px solid var(--accent);padding:8px 16px;border-radius:6px;font-family:'Share Tech Mono',monospace;font-size:11px;color:var(--neon);opacity:0;transition:all .3s;z-index:100;pointer-events:none;max-width:calc(100% - 32px);text-align:center}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+</style>
+</head>
+<body>
+<div id="scanlines"></div><div id="top-glow"></div>
+
+<div class="wrap">
+  <div class="header"><h1>Stickers</h1><p>emoji grid · merge · dark fix</p></div>
+
+  <div class="tabs">
+    <div class="tab active" data-tab="grid">Сетка</div>
+    <div class="tab" data-tab="merge">Склейка</div>
+    <div class="tab" data-tab="settings">Настройки</div>
+  </div>
+
+  <!-- ============ GRID ============ -->
+  <div class="pane active" id="pane-grid">
+    <div class="section-title">картинка</div>
+    <label class="drop" id="drop-main"><input type="file" accept="image/*" id="in-main"><div class="big">🖼</div><div class="lbl">ВЫБРАТЬ ИЛИ ВСТАВИТЬ (CTRL+V)</div></label>
+
+    <div class="section-title">тип</div>
+    <div class="chips" id="ch-mode">
+      <div class="chip active" data-v="emoji">custom emoji · 100px</div>
+      <div class="chip" data-v="sticker">стикеры · 512px</div>
+    </div>
+
+    <div class="section-title">размер — сколько клеток займёт</div>
+    <div class="card">
+      <div class="slider-group"><div class="slider-label"><span>Колонки</span><span class="val" id="v-cols">3</span></div><input type="range" id="s-cols" min="1" max="8" value="3"></div>
+      <div class="slider-group"><div class="slider-label"><span>Ряды</span><span class="val" id="v-rows">3</span></div><input type="range" id="s-rows" min="1" max="8" value="3"></div>
+      <div class="toggle on" id="t-autorows"><div><div class="t">Ряды по пропорциям</div><div class="d">Ряды считаются сами из формы картинки</div></div><div class="sw"></div></div>
+      <div class="chips" id="ch-fit" style="margin-top:8px">
+        <div class="chip active" data-v="cover">заполнить (обрезка)</div>
+        <div class="chip" data-v="contain">вписать (поля)</div>
+      </div>
+    </div>
+
+    <div class="section-title">обработка</div>
+    <div class="card">
+      <div class="toggle on" id="t-enhance"><div><div class="t">Авто-улучшение</div><div class="d">Растягивает контраст и усиливает блёклые цвета</div></div><div class="sw"></div></div>
+      <div class="toggle" id="t-bg"><div><div class="t">Убрать фон</div><div class="d">Заливка от краёв: работает на однотонном фоне</div></div><div class="sw"></div></div>
+      <div class="toggle" id="t-outline"><div><div class="t">Белая обводка</div><div class="d">Видно и на тёмной, и на светлой теме</div></div><div class="sw"></div></div>
+      <div class="toggle" id="t-adaptive"><div><div class="t">Адаптивные эмодзи</div><div class="d">Одноцветные: Telegram сам перекрасит их под цвет текста темы</div></div><div class="sw"></div></div>
+    </div>
+    <div class="card">
+      <div class="slider-group"><div class="slider-label"><span>Яркость</span><span class="val" id="v-bright">0</span></div><input type="range" id="s-bright" min="-50" max="50" value="0"></div>
+      <div class="slider-group"><div class="slider-label"><span>Контраст</span><span class="val" id="v-contrast">0</span></div><input type="range" id="s-contrast" min="-50" max="80" value="0"></div>
+      <div class="slider-group"><div class="slider-label"><span>Насыщенность</span><span class="val" id="v-sat">0</span></div><input type="range" id="s-sat" min="-100" max="100" value="0"></div>
+      <div class="slider-group" id="g-tol" style="display:none"><div class="slider-label"><span>Допуск фона</span><span class="val" id="v-tol">30</span></div><input type="range" id="s-tol" min="5" max="80" value="30"></div>
+    </div>
+
+    <div class="section-title">превью в чате</div>
+    <div class="chips" id="ch-theme" style="margin-bottom:8px">
+      <div class="chip active" data-v="dark">тёмная тема</div>
+      <div class="chip" data-v="light">светлая тема</div>
+    </div>
+    <div class="preview dark" id="preview"><div class="bubble"><div class="grid" id="grid"><div class="hint" style="margin:0;padding:20px">Загрузи картинку</div></div></div></div>
+    <div class="meta" id="meta"></div>
+
+    <div class="btn-row">
+      <button class="btn btn-primary" id="b-zip" disabled>⬇ ZIP</button>
+      <button class="btn btn-secondary" id="b-send" disabled>→ в бота</button>
+    </div>
+    <p class="hint">Клетки в архиве пронумерованы по рядам, слева направо: добавляй в набор в этом же порядке и отправляй подряд. Новый ряд в сообщении — Shift+Enter (на телефоне просто перенос строки).</p>
+  </div>
+
+  <!-- ============ MERGE ============ -->
+  <div class="pane" id="pane-merge">
+    <div class="section-title">два стикера</div>
+    <div class="row">
+      <label class="drop" id="drop-a"><input type="file" accept="image/*" id="in-a"><div class="big">A</div><div class="lbl">ПЕРВЫЙ</div></label>
+      <label class="drop" id="drop-b"><input type="file" accept="image/*" id="in-b"><div class="big">B</div><div class="lbl">ВТОРОЙ</div></label>
+    </div>
+    <div class="section-title">как соединить</div>
+    <div class="chips" id="ch-layout">
+      <div class="chip active" data-v="h">рядом</div>
+      <div class="chip" data-v="v">друг над другом</div>
+      <div class="chip" data-v="o">B поверх A</div>
+    </div>
+    <div class="card" id="c-overlay" style="display:none;margin-top:10px">
+      <div class="slider-group"><div class="slider-label"><span>Размер B</span><span class="val" id="v-ms">60%</span></div><input type="range" id="s-ms" min="15" max="120" value="60"></div>
+      <div class="slider-group"><div class="slider-label"><span>Сдвиг X</span><span class="val" id="v-mx">0</span></div><input type="range" id="s-mx" min="-50" max="50" value="0"></div>
+      <div class="slider-group"><div class="slider-label"><span>Сдвиг Y</span><span class="val" id="v-my">0</span></div><input type="range" id="s-my" min="-50" max="50" value="0"></div>
+    </div>
+    <div class="card" style="margin-top:10px">
+      <div class="toggle on" id="t-mproc"><div><div class="t">Применить обработку</div><div class="d">Те же настройки, что на вкладке «Сетка»</div></div><div class="sw"></div></div>
+    </div>
+    <div class="merge-out"><canvas id="merge-cv" width="512" height="512"></canvas></div>
+    <div class="btn-row">
+      <button class="btn btn-primary" id="b-mpng" disabled>⬇ PNG 512</button>
+      <button class="btn btn-secondary" id="b-mgrid" disabled>→ в сетку</button>
+    </div>
+  </div>
+
+  <!-- ============ SETTINGS ============ -->
+  <div class="pane" id="pane-settings">
+    <div class="section-title">тёмная тема</div>
+    <div class="card">
+      <p class="hint" style="margin:0 0 8px">У большинства людей тёмная тема, и чисто чёрные стикеры на ней не видно. Студия может сама перекрашивать чёрное в белое.</p>
+      <div class="chips" id="ch-dark">
+        <div class="chip" data-v="off">выкл</div>
+        <div class="chip active" data-v="auto">авто (если чёрного &gt; 30%)</div>
+        <div class="chip" data-v="on">всегда</div>
+      </div>
+    </div>
+    <div class="section-title">ИИ</div>
+    <div class="card">
+      <div class="toggle on" id="t-rec"><div><div class="t">Рекомендации для набора</div><div class="d">Когда в наборе будет 20 стикеров, ИИ предложит дозаполнить его похожими</div></div><div class="sw"></div></div>
+      <div class="toggle on" id="t-sort"><div><div class="t">Авто-сортировка по темам</div><div class="d">Кидаешь пачку фото, стикеров и гифок, ИИ раскладывает их по наборам</div></div><div class="sw"></div></div>
+      <p class="hint warn">ИИ-функции работают на стороне бота. Пока бэкенд не подключён, здесь сохраняются только сами настройки.</p>
+    </div>
+    <p class="hint">Настройки хранятся в этом браузере. <span id="api-state"></span></p>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+'use strict';
+const tg = window.Telegram && window.Telegram.WebApp;
+try { tg && tg.ready(); tg && tg.expand(); } catch (e) {}
+const API = new URLSearchParams(location.search).get('api'); // адрес бэкенда бота, например ?api=https://bot.example.com
+
+/* ---------- state & persistence ---------- */
+const LS_KEY = 'stickerbot.v1';
+const S = {
+  mode: 'emoji', cols: 3, rows: 3, autoRows: true, fit: 'cover',
+  enhance: true, bg: false, outline: false, adaptive: false,
+  bright: 0, contrast: 0, sat: 0, tol: 30,
+  dark: 'auto', rec: true, sort: true, theme: 'dark',
+  layout: 'h', ms: 60, mx: 0, my: 0, mproc: true,
+};
+const PERSIST = ['mode', 'fit', 'enhance', 'outline', 'adaptive', 'dark', 'rec', 'sort', 'theme'];
+try { Object.assign(S, JSON.parse(localStorage.getItem(LS_KEY) || '{}')); } catch (e) {}
+function save() {
+  const o = {}; PERSIST.forEach(k => o[k] = S[k]);
+  try { localStorage.setItem(LS_KEY, JSON.stringify(o)); } catch (e) {}
+}
+
+let SRC = null;           // главная картинка (ImageBitmap/Image)
+let IMG_A = null, IMG_B = null;
+let TILES = [];           // [{canvas, r, c}]
+let LAST_INFO = null;
+
+const $ = id => document.getElementById(id);
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2600); }
+
+/* ---------- UI wiring ---------- */
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('active', x === t));
+  document.querySelectorAll('.pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + t.dataset.tab));
+});
+function chips(id, key, after) {
+  const box = $(id);
+  const sync = () => box.querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c.dataset.v === S[key]));
+  box.querySelectorAll('.chip').forEach(c => c.onclick = () => { S[key] = c.dataset.v; sync(); save(); after && after(); });
+  sync();
+}
+function toggle(id, key, after) {
+  const el = $(id);
+  const sync = () => el.classList.toggle('on', !!S[key]);
+  el.onclick = () => { S[key] = !S[key]; sync(); save(); after && after(); };
+  sync();
+}
+function slider(id, key, fmt, after) {
+  const el = $('s-' + id), v = $('v-' + id);
+  el.value = S[key]; v.textContent = fmt ? fmt(S[key]) : S[key];
+  el.oninput = () => { S[key] = +el.value; v.textContent = fmt ? fmt(S[key]) : S[key]; after && after(); };
+}
+
+let rebuildT = 0;
+function scheduleBuild() { clearTimeout(rebuildT); rebuildT = setTimeout(build, 60); }
+function scheduleMerge() { clearTimeout(scheduleMerge._t); scheduleMerge._t = setTimeout(merge, 60); }
+const both = () => { scheduleBuild(); scheduleMerge(); };
+
+chips('ch-mode', 'mode', () => { limitGrid(); scheduleBuild(); });
+chips('ch-fit', 'fit', scheduleBuild);
+chips('ch-theme', 'theme', () => { $('preview').className = 'preview ' + S.theme; });
+chips('ch-dark', 'dark', both);
+chips('ch-layout', 'layout', () => { $('c-overlay').style.display = S.layout === 'o' ? 'block' : 'none'; scheduleMerge(); });
+toggle('t-autorows', 'autoRows', () => { autoRows(); scheduleBuild(); });
+toggle('t-enhance', 'enhance', both);
+toggle('t-bg', 'bg', () => { $('g-tol').style.display = S.bg ? 'block' : 'none'; both(); });
+toggle('t-outline', 'outline', both);
+toggle('t-adaptive', 'adaptive', scheduleBuild);
+toggle('t-rec', 'rec');
+toggle('t-sort', 'sort');
+toggle('t-mproc', 'mproc', scheduleMerge);
+slider('cols', 'cols', null, () => { autoRows(); scheduleBuild(); });
+slider('rows', 'rows', null, () => { if (S.autoRows) { S.autoRows = false; $('t-autorows').classList.remove('on'); } scheduleBuild(); });
+slider('bright', 'bright', null, both);
+slider('contrast', 'contrast', null, both);
+slider('sat', 'sat', null, both);
+slider('tol', 'tol', null, both);
+slider('ms', 'ms', v => v + '%', scheduleMerge);
+slider('mx', 'mx', null, scheduleMerge);
+slider('my', 'my', null, scheduleMerge);
+$('preview').className = 'preview ' + S.theme;
+$('g-tol').style.display = S.bg ? 'block' : 'none';
+$('api-state').textContent = API ? 'Бэкенд: ' + API : 'Бэкенд не подключён.';
+
+function maxGrid() { return S.mode === 'emoji' ? 8 : 5; }
+function limitGrid() {
+  const m = maxGrid();
+  ['cols', 'rows'].forEach(k => { $('s-' + k).max = m; if (S[k] > m) { S[k] = m; $('s-' + k).value = m; $('v-' + k).textContent = m; } });
+  autoRows();
+}
+function autoRows() {
+  if (!S.autoRows || !SRC) return;
+  const r = Math.max(1, Math.min(maxGrid(), Math.round(S.cols * SRC.height / SRC.width)));
+  S.rows = r; $('s-rows').value = r; $('v-rows').textContent = r;
+}
+
+/* ---------- loading ---------- */
+async function loadImage(file) {
+  if (!file || !file.type.startsWith('image/')) { toast('Это не картинка'); return null; }
+  try { return await createImageBitmap(file); }
+  catch (e) {
+    return await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
+  }
+}
+function showThumb(dropId, file) {
+  const d = $(dropId);
+  d.classList.add('has');
+  d.querySelectorAll('img,.big,.lbl').forEach(n => n.remove());
+  const img = document.createElement('img'); img.src = URL.createObjectURL(file); d.appendChild(img);
+}
+async function setMain(file) {
+  const im = await loadImage(file); if (!im) return;
+  SRC = im; showThumb('drop-main', file);
+  if (file.type === 'image/gif') toast('GIF: пока берётся только первый кадр');
+  limitGrid(); build();
+}
+$('in-main').onchange = e => setMain(e.target.files[0]);
+$('in-a').onchange = async e => { IMG_A = await loadImage(e.target.files[0]); if (IMG_A) { showThumb('drop-a', e.target.files[0]); merge(); } };
+$('in-b').onchange = async e => { IMG_B = await loadImage(e.target.files[0]); if (IMG_B) { showThumb('drop-b', e.target.files[0]); merge(); } };
+document.addEventListener('paste', e => {
+  const it = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
+  if (it) setMain(it.getAsFile());
+});
+
+/* ---------- image processing ---------- */
+const lumOf = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+const clamp = v => v < 0 ? 0 : v > 255 ? 255 : v;
+
+// Убирает однотонный фон заливкой от краёв картинки.
+function removeBg(d, tol) {
+  const { width: w, height: h, data: p } = d;
+  const lim = (tol / 100) * 441;
+  const idx = (x, y) => (y * w + x) * 4;
+  // цвет фона = медиана по пикселям рамки
+  const border = [];
+  for (let x = 0; x < w; x++) { border.push(idx(x, 0), idx(x, h - 1)); }
+  for (let y = 0; y < h; y++) { border.push(idx(0, y), idx(w - 1, y)); }
+  const med = ch => { const a = border.map(i => p[i + ch]).sort((m, n) => m - n); return a[a.length >> 1]; };
+  const br = med(0), bgc = med(1), bb = med(2);
+  const seen = new Uint8Array(w * h);
+  const stack = [];
+  for (const i of border) { const k = i >> 2; if (!seen[k]) { seen[k] = 1; stack.push(k); } }
+  while (stack.length) {
+    const k = stack.pop(), i = k * 4;
+    const dist = Math.hypot(p[i] - br, p[i + 1] - bgc, p[i + 2] - bb);
+    if (p[i + 3] === 0 || dist <= lim) {
+      // мягкий край: почти совпадающие — полностью прозрачные
+      p[i + 3] = dist < lim * 0.6 ? 0 : Math.min(p[i + 3], Math.round(255 * (dist - lim * 0.6) / (lim * 0.4)));
+      const x = k % w, y = (k / w) | 0;
+      if (x > 0 && !seen[k - 1]) { seen[k - 1] = 1; stack.push(k - 1); }
+      if (x < w - 1 && !seen[k + 1]) { seen[k + 1] = 1; stack.push(k + 1); }
+      if (y > 0 && !seen[k - w]) { seen[k - w] = 1; stack.push(k - w); }
+      if (y < h - 1 && !seen[k + w]) { seen[k + w] = 1; stack.push(k + w); }
+    }
+  }
+}
+
+// Основной конвейер: фон → авто-улучшение → ручные ползунки → тёмная тема → адаптивность.
+function processData(d, opt) {
+  const p = d.data, n = p.length;
+  if (opt.bg) removeBg(d, opt.tol);
+
+  const hist = new Uint32Array(256);
+  let opaque = 0, darkCnt = 0, satSum = 0, transparent = 0;
+  for (let i = 0; i < n; i += 4) {
+    if (p[i + 3] < 250) transparent++;
+    if (p[i + 3] < 24) continue;
+    const r = p[i], g = p[i + 1], b = p[i + 2];
+    const l = lumOf(r, g, b) | 0;
+    hist[l]++; opaque++;
+    if (l < 45) darkCnt++;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    satSum += mx ? (mx - mn) / mx : 0;
+  }
+  const info = { opaque, darkShare: opaque ? darkCnt / opaque : 0, meanSat: opaque ? satSum / opaque : 0, hasAlpha: transparent > n / 4 * 0.01, darkFixed: false, enhanced: false };
+  if (!opaque) return info;
+
+  let lo = 0, hi = 255, satBoost = opt.sat / 100;
+  if (opt.enhance) {
+    const pct = q => { let acc = 0, t = opaque * q; for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= t) return v; } return 255; };
+    lo = pct(0.01); hi = pct(0.99);
+    if (hi - lo < 40) { lo = 0; hi = 255; } // однотонная картинка — не растягиваем шум
+    if (info.meanSat < 0.28) satBoost += 0.3;
+    info.enhanced = true;
+  }
+  const span = Math.max(1, hi - lo);
+  const cf = (100 + opt.contrast) / 100, bo = opt.bright * 2.55;
+  const fixDark = opt.dark === 'on' || (opt.dark === 'auto' && info.darkShare > 0.3);
+  info.darkFixed = fixDark;
+
+  for (let i = 0; i < n; i += 4) {
+    if (p[i + 3] === 0) continue;
+    let r = p[i], g = p[i + 1], b = p[i + 2];
+    if (opt.enhance) { r = (r - lo) * 255 / span; g = (g - lo) * 255 / span; b = (b - lo) * 255 / span; }
+    r = (r - 128) * cf + 128 + bo; g = (g - 128) * cf + 128 + bo; b = (b - 128) * cf + 128 + bo;
+    if (satBoost) { const l = lumOf(r, g, b); const k = 1 + satBoost; r = l + (r - l) * k; g = l + (g - l) * k; b = l + (b - l) * k; }
+    r = clamp(r); g = clamp(g); b = clamp(b);
+    if (fixDark) {
+      const l = lumOf(r, g, b), mx = Math.max(r, g, b), s = mx ? (mx - Math.min(r, g, b)) / mx : 0;
+      if (l < 70 && s < 0.35) { r = 255 - r; g = 255 - g; b = 255 - b; } // чёрное/тёмно-серое → белое/светло-серое
+    }
+    p[i] = r; p[i + 1] = g; p[i + 2] = b;
+  }
+
+  if (opt.adaptive) {
+    // Telegram перекрашивает такие эмодзи в цвет текста; важна только альфа.
+    const cornerL = lumOf(p[0], p[1], p[2]);
+    for (let i = 0; i < n; i += 4) {
+      if (!info.hasAlpha && !opt.bg) {
+        const l = lumOf(p[i], p[i + 1], p[i + 2]);
+        p[i + 3] = clamp(cornerL > 127 ? 255 - l : l) | 0; // фон уходит в прозрачность
+      }
+      p[i] = p[i + 1] = p[i + 2] = 255;
+    }
+  }
+  return info;
+}
+
+function addOutline(cv, px) {
+  const w = cv.width, h = cv.height;
+  const sil = document.createElement('canvas'); sil.width = w; sil.height = h;
+  const sx = sil.getContext('2d');
+  sx.drawImage(cv, 0, 0); sx.globalCompositeOperation = 'source-in'; sx.fillStyle = '#fff'; sx.fillRect(0, 0, w, h);
+  const out = document.createElement('canvas'); out.width = w; out.height = h;
+  const ox = out.getContext('2d');
+  const steps = 16;
+  for (let a = 0; a < steps; a++) { const t = a / steps * Math.PI * 2; ox.drawImage(sil, Math.cos(t) * px, Math.sin(t) * px); }
+  ox.drawImage(cv, 0, 0);
+  return out;
+}
+
+function drawFit(ctx, img, x, y, w, h, fit) {
+  const s = fit === 'cover' ? Math.max(w / img.width, h / img.height) : Math.min(w / img.width, h / img.height);
+  const dw = img.width * s, dh = img.height * s;
+  ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+  ctx.restore();
+}
+
+function procOpts(extra) {
+  return Object.assign({ bg: S.bg, tol: S.tol, enhance: S.enhance, bright: S.bright, contrast: S.contrast, sat: S.sat, dark: S.dark, adaptive: false }, extra);
+}
+
+/* ---------- grid build ---------- */
+function build() {
+  if (!SRC) return;
+  const T = S.mode === 'emoji' ? 100 : 512;
+  const W = S.cols * T, H = S.rows * T;
+  let cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const x = cv.getContext('2d', { willReadFrequently: true });
+  drawFit(x, SRC, 0, 0, W, H, S.fit);
+  const d = x.getImageData(0, 0, W, H);
+  const adaptive = S.adaptive && S.mode === 'emoji';
+  LAST_INFO = processData(d, procOpts({ adaptive }));
+  x.putImageData(d, 0, 0);
+  if (S.outline && !adaptive) cv = addOutline(cv, Math.max(2, Math.round(T * 0.03)));
+
+  TILES = [];
+  const grid = $('grid'); grid.innerHTML = '';
+  grid.className = 'grid' + (S.mode === 'sticker' ? ' sticker' : '');
+  const cell = S.mode === 'emoji' ? Math.min(44, Math.floor(280 / S.cols)) : Math.min(110, Math.floor(280 / S.cols));
+  grid.style.gridTemplateColumns = `repeat(${S.cols}, ${cell}px)`;
+  for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) {
+    const t = document.createElement('canvas'); t.width = T; t.height = T;
+    const tx = t.getContext('2d');
+    tx.drawImage(cv, c * T, r * T, T, T, 0, 0, T, T);
+    TILES.push({ canvas: t, r, c });
+    grid.appendChild(cloneCanvas(t, adaptive));
+  }
+  updateMeta();
+  $('b-zip').disabled = $('b-send').disabled = false;
+}
+// В превью адаптивные эмодзи красим в цвет текста темы, как это сделает Telegram.
+function cloneCanvas(src, tint) {
+  const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+  const x = c.getContext('2d'); x.drawImage(src, 0, 0);
+  if (tint) { x.globalCompositeOperation = 'source-in'; x.fillStyle = S.theme === 'dark' ? '#f5f5f5' : '#000000'; x.fillRect(0, 0, c.width, c.height); }
+  return c;
+}
+$('ch-theme').addEventListener('click', () => { if (S.adaptive && S.mode === 'emoji') build(); });
+
+function updateMeta() {
+  const n = S.cols * S.rows, i = LAST_INFO || {};
+  const lim = S.mode === 'emoji' ? 200 : 120;
+  const lines = [
+    `клеток: <b>${n}</b> (${S.cols}×${S.rows}) · размер: <b>${S.mode === 'emoji' ? '100×100' : '512×512'}</b>`,
+    `тёмного: <b>${Math.round((i.darkShare || 0) * 100)}%</b>` + (i.darkFixed ? ' → <b>перекрашено под тёмную тему</b>' : ''),
+    `лимит набора: <b>${lim}</b>` + (n > lim ? ' <span class="warn">— не влезет в один набор</span>' : ''),
+  ];
+  if (S.mode === 'sticker' && n > 1) lines.push('<span class="warn">стикеры приходят отдельными сообщениями, ровной сеткой они не встанут; для картинок из кусочков лучше custom emoji</span>');
+  if (S.mode === 'emoji') lines.push('отправлять custom emoji в чаты может только пользователь с Premium');
+  $('meta').innerHTML = lines.join('<br>');
+}
+
+/* ---------- export ---------- */
+const toBlob = c => new Promise(r => c.toBlob(r, 'image/png'));
+function manifest() {
+  return {
+    type: S.mode === 'emoji' ? 'custom_emoji' : 'regular',
+    needs_repainting: S.mode === 'emoji' && S.adaptive,
+    size: S.mode === 'emoji' ? 100 : 512,
+    cols: S.cols, rows: S.rows,
+    order: TILES.map((t, i) => ({ file: tileName(i, t), row: t.r + 1, col: t.c + 1 })),
+    dark_fixed: !!(LAST_INFO && LAST_INFO.darkFixed),
+  };
+}
+const tileName = (i, t) => `${String(i + 1).padStart(2, '0')}_r${t.r + 1}c${t.c + 1}.png`;
+function download(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  if (tg && tg.platform && tg.platform !== 'unknown') toast('Если файл не скачался в Telegram, жми «→ в бота»');
+}
+$('b-zip').onclick = async () => {
+  if (!window.JSZip) { // запасной вариант: отдаём PNG по одному
+    for (let i = 0; i < TILES.length; i++) { download(await toBlob(TILES[i].canvas), tileName(i, TILES[i])); await new Promise(r => setTimeout(r, 250)); }
+    toast('Архиватор не загрузился, скачал PNG по одному'); return;
+  }
+  const zip = new JSZip();
+  for (let i = 0; i < TILES.length; i++) zip.file(tileName(i, TILES[i]), await toBlob(TILES[i].canvas));
+  zip.file('manifest.json', JSON.stringify(manifest(), null, 2));
+  download(await zip.generateAsync({ type: 'blob' }), `stickers_${S.mode}_${S.cols}x${S.rows}.zip`);
+};
+$('b-send').onclick = async () => {
+  if (!API) { toast('Бэкенд бота ещё не подключён'); return; }
+  const fd = new FormData();
+  fd.append('init_data', (tg && tg.initData) || '');
+  fd.append('manifest', JSON.stringify(manifest()));
+  fd.append('settings', JSON.stringify({ dark: S.dark, rec: S.rec, sort: S.sort }));
+  for (let i = 0; i < TILES.length; i++) fd.append('tiles', await toBlob(TILES[i].canvas), tileName(i, TILES[i]));
+  try {
+    const r = await fetch(API.replace(/\/$/, '') + '/api/stickers/upload', { method: 'POST', body: fd });
+    if (!r.ok) throw new Error(r.status);
+    toast('Отправлено в бота ✓'); setTimeout(() => tg && tg.close(), 900);
+  } catch (e) { toast('Ошибка отправки: ' + e.message); }
+};
+
+/* ---------- merge ---------- */
+function merge() {
+  const cv = $('merge-cv'), x = cv.getContext('2d', { willReadFrequently: true });
+  const N = 512; x.clearRect(0, 0, N, N);
+  const ready = IMG_A && IMG_B;
+  $('b-mpng').disabled = $('b-mgrid').disabled = !ready;
+  if (!IMG_A && !IMG_B) return;
+  if (S.layout === 'h') { IMG_A && drawFit(x, IMG_A, 0, 0, N / 2, N, 'contain'); IMG_B && drawFit(x, IMG_B, N / 2, 0, N / 2, N, 'contain'); }
+  else if (S.layout === 'v') { IMG_A && drawFit(x, IMG_A, 0, 0, N, N / 2, 'contain'); IMG_B && drawFit(x, IMG_B, 0, N / 2, N, N / 2, 'contain'); }
+  else {
+    IMG_A && drawFit(x, IMG_A, 0, 0, N, N, 'contain');
+    if (IMG_B) { const s = N * S.ms / 100; drawFit(x, IMG_B, (N - s) / 2 + S.mx / 100 * N, (N - s) / 2 + S.my / 100 * N, s, s, 'contain'); }
+  }
+  if (S.mproc) {
+    const d = x.getImageData(0, 0, N, N); processData(d, procOpts({ bg: false })); x.putImageData(d, 0, 0);
+    if (S.outline) { const o = addOutline(cv, 10); x.clearRect(0, 0, N, N); x.drawImage(o, 0, 0); }
+  }
+}
+$('b-mpng').onclick = async () => download(await toBlob($('merge-cv')), 'sticker_merge_512.png');
+$('b-mgrid').onclick = async () => {
+  SRC = await createImageBitmap($('merge-cv'));
+  document.querySelector('.tab[data-tab="grid"]').click();
+  const d = $('drop-main'); d.classList.add('has'); d.querySelectorAll('img,.big,.lbl').forEach(n => n.remove());
+  const img = document.createElement('img'); img.src = $('merge-cv').toDataURL(); d.appendChild(img);
+  limitGrid(); build();
+};
+$('c-overlay').style.display = S.layout === 'o' ? 'block' : 'none';
+limitGrid();
+</script>
+</body>
+</html>
