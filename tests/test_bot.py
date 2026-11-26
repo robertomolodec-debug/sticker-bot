@@ -1,0 +1,164 @@
+import hashlib
+import hmac
+import json
+import struct
+import time
+import zlib
+from urllib.parse import urlencode
+
+import pytest
+from fastapi.testclient import TestClient
+
+from bot.api import create_app
+from bot.auth import AuthError, verify_init_data
+from bot.config import Settings
+from bot.stickers import StickerError, Tile, order_tiles, png_size, set_name, validate
+
+TOKEN = "123456:TEST-TOKEN-not-real"
+USER_ID = 4242
+
+
+def make_init_data(token=TOKEN, auth_date=None, user_id=USER_ID):
+    pairs = {
+        "auth_date": str(int(auth_date if auth_date is not None else time.time())),
+        "query_id": "AAE",
+        "user": json.dumps({"id": user_id, "first_name": "T"}, separators=(",", ":")),
+    }
+    check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    pairs["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return urlencode(pairs)
+
+
+def make_png(w, h):
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    raw = b"".join(b"\x00" + b"\x00\x00\x00\x00" * w for _ in range(h))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
+
+
+class FakeBot:
+    def __init__(self):
+        self.created = None
+        self.added = []
+        self.messages = []
+
+    async def create_new_sticker_set(self, **kw):
+        self.created = kw
+
+    async def add_sticker_to_set(self, **kw):
+        self.added.append(kw)
+
+    async def send_message(self, chat_id, text):
+        self.messages.append((chat_id, text))
+
+
+# ---------- auth ----------
+
+def test_init_data_ok():
+    assert verify_init_data(TOKEN, make_init_data()).id == USER_ID
+
+
+def test_init_data_wrong_token():
+    with pytest.raises(AuthError):
+        verify_init_data(TOKEN, make_init_data(token="999:OTHER"))
+
+
+def test_init_data_tampered_user():
+    forged = make_init_data().replace("4242", "1111")
+    with pytest.raises(AuthError):
+        verify_init_data(TOKEN, forged)
+
+
+def test_init_data_expired_and_empty():
+    with pytest.raises(AuthError):
+        verify_init_data(TOKEN, make_init_data(auth_date=time.time() - 2 * 86400))
+    with pytest.raises(AuthError):
+        verify_init_data(TOKEN, "")
+
+
+# ---------- stickers ----------
+
+def test_png_size():
+    assert png_size(make_png(100, 100)) == (100, 100)
+    with pytest.raises(StickerError):
+        png_size(b"GIF89a" + b"\x00" * 40)
+
+
+def test_validate():
+    emoji = {"type": "custom_emoji", "needs_repainting": True}
+    assert validate(emoji, [Tile("a.png", make_png(100, 100))]) == ("custom_emoji", True)
+    assert validate({"type": "regular", "needs_repainting": True}, [Tile("a.png", make_png(512, 512))]) == ("regular", False)
+    with pytest.raises(StickerError):
+        validate(emoji, [Tile("a.png", make_png(512, 512))])  # не тот размер
+    with pytest.raises(StickerError):
+        validate({"type": "regular"}, [Tile("a.png", make_png(512, 512))] * 121)  # сверх лимита
+    with pytest.raises(StickerError):
+        validate({"type": "video"}, [Tile("a.png", make_png(100, 100))])
+
+
+def test_order_and_name():
+    tiles = [Tile("02.png", b"b"), Tile("01.png", b"a")]
+    man = {"order": [{"file": "01.png"}, {"file": "02.png"}]}
+    assert [t.name for t in order_tiles(man, tiles)] == ["01.png", "02.png"]
+    assert order_tiles({"order": [{"file": "zz.png"}]}, tiles) == tiles
+    name = set_name(77, "my_bot", now=1000)
+    assert name == "u77_1000_by_my_bot" and name[0].isalpha() and len(name) <= 64
+
+
+# ---------- api ----------
+
+def client(bot):
+    return TestClient(create_app(bot, "my_bot", Settings(bot_token=TOKEN, webapp_url="https://x.github.io/app/")))
+
+
+def post(c, n=6, init=None, side=100, kind="custom_emoji"):
+    names = [f"{i + 1:02d}.png" for i in range(n)]
+    manifest = {"type": kind, "needs_repainting": False, "cols": 3, "rows": 2, "order": [{"file": x} for x in names]}
+    return c.post(
+        "/api/stickers/upload",
+        data={"init_data": make_init_data() if init is None else init, "manifest": json.dumps(manifest), "settings": "{}"},
+        files=[("tiles", (x, make_png(side, side), "image/png")) for x in names],
+    )
+
+
+def test_upload_creates_set():
+    bot = FakeBot()
+    r = post(client(bot))
+    assert r.status_code == 200, r.text
+    assert r.json()["link"].startswith("https://t.me/addemoji/u4242_")
+    assert bot.created["user_id"] == USER_ID
+    assert bot.created["sticker_type"] == "custom_emoji"
+    assert bot.created["name"].endswith("_by_my_bot")
+    assert bot.created["title"] == "Emoji 3×2"
+    assert len(bot.created["stickers"]) == 6
+    assert bot.messages and bot.messages[0][0] == USER_ID
+
+
+def test_upload_batches_over_50():
+    bot = FakeBot()
+    assert post(client(bot), n=64).status_code == 200
+    assert len(bot.created["stickers"]) == 50 and len(bot.added) == 14
+
+
+def test_upload_rejects_bad_auth_and_bad_size():
+    bot = FakeBot()
+    assert post(client(bot), init="").status_code == 401
+    assert post(client(bot), init=make_init_data(token="999:OTHER")).status_code == 401
+    assert post(client(bot), side=64).status_code == 400
+    assert bot.created is None
+
+
+def test_cors_only_for_studio_origin():
+    c = client(FakeBot())
+    pre = {"Access-Control-Request-Method": "POST"}
+    ok = c.options("/api/stickers/upload", headers={"Origin": "https://x.github.io", **pre})
+    bad = c.options("/api/stickers/upload", headers={"Origin": "https://evil.example", **pre})
+    assert ok.headers.get("access-control-allow-origin") == "https://x.github.io"
+    assert "access-control-allow-origin" not in bad.headers

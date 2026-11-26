@@ -1,0 +1,36 @@
+"""Запуск: python -m bot. Поднимает бота (long polling) и HTTP-сервер для студии в одном процессе."""
+import asyncio
+import logging
+
+import uvicorn
+from aiogram import Bot, Dispatcher
+
+from .api import create_app
+from .config import load_settings
+from .handlers import build_router
+
+
+async def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    settings = load_settings()
+    bot = Bot(settings.bot_token)
+    me = await bot.get_me()
+    logging.info("Бот @%s, студия: %s", me.username, settings.studio_link or "не подключена")
+
+    dp = Dispatcher()
+    dp.include_router(build_router(settings))
+
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(bot, me.username, settings), host=settings.api_host, port=settings.api_port, log_level="info")
+    )
+    polling = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
+    try:
+        await server.serve()  # Ctrl+C останавливает сервер, затем гасим polling
+    finally:
+        polling.cancel()
+        await asyncio.gather(polling, return_exceptions=True)
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

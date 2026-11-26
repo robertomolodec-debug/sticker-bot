@@ -537,7 +537,7 @@ $('b-send').onclick = async () => {
   for (let i = 0; i < TILES.length; i++) fd.append('tiles', await toBlob(TILES[i].canvas), tileName(i, TILES[i]));
   try {
     const r = await fetch(API.replace(/\/$/, '') + '/api/stickers/upload', { method: 'POST', body: fd });
-    if (!r.ok) throw new Error(r.status);
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(typeof j.detail === 'string' ? j.detail : r.status); }
     toast('Отправлено в бота ✓'); setTimeout(() => tg && tg.close(), 900);
   } catch (e) { toast('Ошибка отправки: ' + e.message); }
 };
