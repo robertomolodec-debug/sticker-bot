@@ -433,10 +433,41 @@ function removeBg(d, tol) {
   }
 }
 
+// После удаления фона у края картинки часто остаются обрывки: полоска рамки, кусок тени.
+// Убираем куски, которые касаются края и намного меньше самого рисунка.
+function dropEdgeScraps(d) {
+  const { width: w, height: h, data: p } = d;
+  const solid = k => p[k * 4 + 3] > 16;
+  const label = new Int32Array(w * h); // 0 — не посещали
+  const areas = [0];
+  let total = 0;
+  for (let k = 0; k < w * h; k++) if (solid(k)) total++;
+  const start = k => {
+    if (label[k] || !solid(k)) return;
+    const id = areas.length; let area = 0; const stack = [k]; label[k] = id;
+    while (stack.length) {
+      const c = stack.pop(); area++;
+      const x = c % w, y = (c / w) | 0;
+      if (x > 0 && !label[c - 1] && solid(c - 1)) { label[c - 1] = id; stack.push(c - 1); }
+      if (x < w - 1 && !label[c + 1] && solid(c + 1)) { label[c + 1] = id; stack.push(c + 1); }
+      if (y > 0 && !label[c - w] && solid(c - w)) { label[c - w] = id; stack.push(c - w); }
+      if (y < h - 1 && !label[c + w] && solid(c + w)) { label[c + w] = id; stack.push(c + w); }
+    }
+    areas.push(area);
+  };
+  for (let x = 0; x < w; x++) { start(x); start((h - 1) * w + x); }
+  for (let y = 0; y < h; y++) { start(y * w); start(y * w + w - 1); }
+  if (areas.length < 2) return;
+  const atEdge = areas.reduce((a, b) => a + b, 0);
+  const main = Math.max(Math.max(...areas), total - atEdge); // самый крупный кусок, у края он или нет
+  const drop = areas.map(a => a < main * 0.08);
+  for (let k = 0; k < w * h; k++) if (label[k] && drop[label[k]]) p[k * 4 + 3] = 0;
+}
+
 // Основной конвейер: фон → авто-улучшение → ручные ползунки → тёмная тема → адаптивность.
 function processData(d, opt) {
   const p = d.data, n = p.length;
-  if (opt.bg) removeBg(d, opt.tol);
+  if (opt.bg) { removeBg(d, opt.tol); dropEdgeScraps(d); }
 
   const hist = new Uint32Array(256);
   let opaque = 0, darkCnt = 0, satSum = 0, transparent = 0;
@@ -631,6 +662,7 @@ function updateMeta() {
 /* ---------- куда отправить: новый набор или один из своих ---------- */
 let SETS = [];     // [{name, title, type, repaint, count, thumb}] — список ведёт бот
 let LAST = {};     // последний набор каждого типа: он выбран по умолчанию
+let SETS_FAILED = false; // список не удалось получить: это не то же самое, что «наборов нет»
 const PICK = {};   // что выбрано сейчас для каждого типа; '' — новый набор
 const kindNow = () => S.mode === 'emoji' ? 'custom_emoji' : 'regular';
 const targetSet = () => PICK[kindNow()] || '';
@@ -658,15 +690,20 @@ function renderSets() {
   $('in-title').style.display = PICK[kind] ? 'none' : 'block';
   const what = S.mode === 'emoji' ? 'custom emoji' : 'стикеров';
   $('set-hint').textContent = !API ? 'Список наборов появится, когда студия открыта кнопкой из бота.'
+    : SETS_FAILED ? 'Не удалось получить список наборов: нет связи с ботом. Закрой студию и открой её кнопкой «Studio» заново.'
     : mine.length ? '' : `Наборов ${what}, собранных этим ботом, пока нет. Старый набор появится здесь, если прислать боту ссылку на него.`;
 }
 async function loadSets() {
   if (!API || !(tg && tg.initData)) { renderSets(); return; }
-  try {
-    const fd = new FormData(); fd.append('init_data', tg.initData);
-    const r = await fetch(API.replace(/\/$/, '') + '/api/stickers/sets', { method: 'POST', body: fd });
-    if (r.ok) { const j = await r.json(); SETS = j.sets || []; LAST = j.last || {}; for (const k in PICK) delete PICK[k]; }
-  } catch (e) {}
+  SETS_FAILED = true;
+  for (let attempt = 1; attempt <= 3 && SETS_FAILED; attempt++) {
+    try {
+      const fd = new FormData(); fd.append('init_data', tg.initData);
+      const r = await fetch(API.replace(/\/$/, '') + '/api/stickers/sets', { method: 'POST', body: fd });
+      if (r.ok) { const j = await r.json(); SETS = j.sets || []; LAST = j.last || {}; for (const k in PICK) delete PICK[k]; SETS_FAILED = false; }
+    } catch (e) {}
+    if (SETS_FAILED) await new Promise(res => setTimeout(res, 1500));
+  }
   renderSets();
 }
 loadSets();

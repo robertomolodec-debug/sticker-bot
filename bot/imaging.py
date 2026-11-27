@@ -36,13 +36,40 @@ def remove_background(img: Image.Image, tol: int = 10) -> Image.Image:
     # рамка в 1 пиксель соединяет все края: одной заливки хватает на весь фон
     m = np.full((h + 2, w + 2), 255, dtype=np.uint8)
     m[1:-1, 1:-1] = np.where(like, 255, 0)
-    mask = Image.fromarray(m, "L")
+    mask = Image.fromarray(m, "L").copy()  # fromarray отдаёт картинку «только для чтения»: заливка по ней теряется
     ImageDraw.floodfill(mask, (0, 0), 128)
     keep = Image.fromarray(np.where(np.asarray(mask)[1:-1, 1:-1] == 128, 0, 255).astype(np.uint8), "L")
     keep = keep.filter(ImageFilter.MinFilter(3))  # срезаем светлую кайму по краю рисунка
 
     out = img.copy()
     out.putalpha(Image.fromarray(np.minimum(np.asarray(keep), np.asarray(img.getchannel("A"))), "L"))
+    return out
+
+
+def drop_edge_scraps(img: Image.Image) -> Image.Image:
+    """Убирает обрывки у края (полоска рамки, кусок тени), которые намного меньше самого рисунка."""
+    solid = np.asarray(img.getchannel("A")) > 16
+    h, w = solid.shape
+    mask = Image.fromarray(np.where(solid, 255, 0).astype(np.uint8), "L").copy()
+    px = mask.load()
+    edge = [(x, y) for x in range(w) for y in (0, h - 1)] + [(x, y) for y in range(h) for x in (0, w - 1)]
+    labels = 0
+    for xy in edge:
+        if px[xy] == 255 and labels < 200:
+            labels += 1
+            ImageDraw.floodfill(mask, xy, labels)
+    if not labels:
+        return img
+    m = np.asarray(mask)
+    areas = np.bincount(m.ravel(), minlength=256)[1 : labels + 1]
+    main = max(int(areas.max()), int((m == 255).sum()))  # самый крупный кусок, у края он или нет
+    small = [i + 1 for i, a in enumerate(areas) if a < main * 0.08]
+    if not small:
+        return img
+    alpha = np.asarray(img.getchannel("A")).copy()
+    alpha[np.isin(m, small)] = 0
+    out = img.copy()
+    out.putalpha(Image.fromarray(alpha, "L"))
     return out
 
 
@@ -107,7 +134,7 @@ def process(data: bytes, kind: str, remove_bg: bool = True, outline: bool = True
     img.thumbnail((MAX_SOURCE, MAX_SOURCE), Image.LANCZOS)
 
     if remove_bg and not _has_alpha(img):
-        img = remove_background(img, tol)
+        img = drop_edge_scraps(remove_background(img, tol))
     if improve:
         img = enhance(img)
 

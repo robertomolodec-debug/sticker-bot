@@ -17,7 +17,8 @@ from .store import PrefStore, SetStore
 
 log = logging.getLogger(__name__)
 SET_LINK = re.compile(r"t\.me/(?:addemoji|addstickers)/(\w+)")
-KIND_LABEL = {"custom_emoji": "custom emoji", "regular": "стикеры"}
+MAX_PICK = 12
+KIND_LABEL ={"custom_emoji": "custom emoji", "regular": "стикеры"}
 TOGGLES = {"remove_bg": "Убирать фон", "outline": "Белая обводка", "improve": "Авто-улучшение"}
 
 HELP = (
@@ -66,8 +67,36 @@ def build_router(settings: Settings, store: SetStore | None = None, prefs: PrefS
             [InlineKeyboardButton(text=f"{'✅' if p[key] else '⬜'} {label}", callback_data=f"p:{key}")]
             for key, label in TOGGLES.items()
         ]
-        if current:
-            rows.append([InlineKeyboardButton(text="Начать новый набор", callback_data="p:new")])
+        rows.append([InlineKeyboardButton(text=f"Куда класть: {target} (выбрать)", callback_data="p:pick")])
+        return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+    async def picker_view(bot, user_id: int) -> tuple[str, InlineKeyboardMarkup]:
+        """Список наборов текущего типа: в какой класть картинки из чата."""
+        p = prefs.get(user_id)
+        kind = p["kind"]
+        mine = [s for s in store.list(user_id) if s["type"] == kind][:MAX_PICK]
+
+        async def label(s: dict) -> str | None:
+            try:
+                st = await bot.get_sticker_set(name=s["name"])
+            except TelegramAPIError as e:
+                if "STICKERSET_INVALID" in str(e):
+                    store.remove(user_id, s["name"])  # набор удалили в Telegram
+                    return None
+                return s["title"]
+            return f"{st.title} · {len(st.stickers)} шт."
+
+        labels = await asyncio.gather(*(label(s) for s in mine))
+        current = p["last"].get(kind)
+        rows = [
+            [InlineKeyboardButton(text=("✅ " if s["name"] == current else "") + text, callback_data=f"s:{s['name']}")]
+            for s, text in zip(mine, labels) if text
+        ]
+        rows.append([InlineKeyboardButton(text=("✅ " if not current else "") + "＋ Новый набор", callback_data="s:")])
+        rows.append([InlineKeyboardButton(text="← Назад", callback_data="p:back")])
+        text = f"В какой набор класть картинки из чата (тип: {KIND_LABEL[kind]})?"
+        if len(rows) == 2:
+            text += "\n\nНаборов этого типа я пока не знаю. Пришли ссылку на свой набор, и он появится здесь."
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
     @router.message(CommandStart())
@@ -90,14 +119,27 @@ def build_router(settings: Settings, store: SetStore | None = None, prefs: PrefS
             prefs.set(uid, "kind", "regular" if p["kind"] == "custom_emoji" else "custom_emoji")
         elif key in TOGGLES:
             prefs.set(uid, key, not p[key])
-        elif key == "new":
-            prefs.set_last(uid, p["kind"], None)
+        text, kb = await picker_view(query.bot, uid) if key == "pick" else settings_view(uid)
+        try:
+            await query.message.edit_text(text, reply_markup=kb)
+        except TelegramAPIError:
+            pass
+        await query.answer()
+
+    @router.callback_query(F.data.startswith("s:"))
+    async def pick_set(query: CallbackQuery):
+        uid, name = query.from_user.id, query.data[2:]
+        kind = prefs.get(uid)["kind"]
+        if name and not any(s["name"] == name and s["type"] == kind for s in store.list(uid)):
+            await query.answer("Этого набора больше нет в списке")
+            return
+        prefs.set_last(uid, kind, name or None)
         text, kb = settings_view(uid)
         try:
             await query.message.edit_text(text, reply_markup=kb)
         except TelegramAPIError:
             pass
-        await query.answer("Следующая картинка откроет новый набор" if key == "new" else None)
+        await query.answer("Следующая картинка откроет новый набор" if not name else "Кладу сюда")
 
     @router.message(F.text.regexp(SET_LINK).as_("m"))
     async def remember_set(message: Message, m: re.Match):

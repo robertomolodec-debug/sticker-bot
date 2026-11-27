@@ -227,7 +227,8 @@ def test_imaging_cuts_background_and_keeps_subject():
 
     src = Image.new("RGB", (600, 400), "white")
     d = ImageDraw.Draw(src)
-    d.ellipse((20, 100, 580, 300), fill=(225, 228, 235), outline="black", width=3)  # светлое внутри контура
+    d.ellipse((20, 100, 560, 300), fill=(225, 228, 235), outline="black", width=3)  # светлое внутри контура
+    d.rectangle((592, 0, 599, 399), fill=(150, 150, 150))  # обрывок рамки у правого края: должен исчезнуть
     buf = BytesIO()
     src.save(buf, "JPEG", quality=80)
 
@@ -239,6 +240,9 @@ def test_imaging_cuts_background_and_keeps_subject():
         assert a == 255 and min(r, g, b) > 200  # светлая заливка осталась
         box = out.getchannel("A").point(lambda v: 255 if v > 40 else 0).getbbox()
         assert box[0] >= 1 and box[2] <= side - 1  # рисунок с обводкой не упирается в края
+        # фон вырезан по форме овала: углы его рамки прозрачные, а не белый прямоугольник
+        assert out.getpixel((box[0] + 2, box[1] + 2))[3] == 0 and out.getpixel((box[2] - 3, box[3] - 3))[3] == 0
+        assert (box[3] - box[1]) < side * 0.6  # овал шире, чем выше: белых полей сверху и снизу нет
 
     plain = Image.open(BytesIO(process(buf.getvalue(), "regular", remove_bg=False, outline=False))).convert("RGBA")
     assert plain.getpixel((256, 256))[3] == 255 and plain.getpixel((5, 256))[3] == 255  # фон на месте
@@ -256,6 +260,44 @@ def test_prefs_persist(tmp_path):
     assert again["outline"] is False and again["last"] == {"regular": "u1_5_by_b"}
     p.set_last(1, "regular", None)
     assert PrefStore(path).get(1)["last"] == {}
+
+
+def test_chat_settings_let_you_pick_a_set():
+    import asyncio
+    from types import SimpleNamespace
+
+    from bot.handlers import build_router
+    from bot.store import PrefStore
+
+    store, prefs = SetStore(), PrefStore()
+    store.add(USER_ID, "u4242_1_by_my_bot", "A", "custom_emoji")
+    store.add(USER_ID, "u4242_2_by_my_bot", "B", "regular")
+    router = build_router(Settings(bot_token=TOKEN, webapp_url="https://x.github.io/app/"), store, prefs)
+    handlers = {h.callback.__name__: h.callback for h in router.callback_query.handlers}
+
+    class Query:
+        def __init__(self, data):
+            self.data, self.from_user, self.bot, self.answers = data, SimpleNamespace(id=USER_ID), FakeBot(), []
+            self.message = SimpleNamespace(edit_text=self.edit)
+
+        async def edit(self, text, reply_markup=None):
+            self.text, self.buttons = text, [b for row in reply_markup.inline_keyboard for b in row]
+
+        async def answer(self, text=None):
+            self.answers.append(text)
+
+    q = Query("p:pick")
+    asyncio.run(handlers["change_setting"](q))
+    data = [b.callback_data for b in q.buttons]
+    assert data == ["s:u4242_1_by_my_bot", "s:", "p:back"]  # только наборы текущего типа
+    assert q.buttons[0].text == "Old set · 3 шт."
+
+    asyncio.run(handlers["pick_set"](Query("s:u4242_1_by_my_bot")))
+    assert prefs.get(USER_ID)["last"] == {"custom_emoji": "u4242_1_by_my_bot"}
+    asyncio.run(handlers["pick_set"](Query("s:u4242_2_by_my_bot")))  # набор другого типа не выбрать
+    assert prefs.get(USER_ID)["last"] == {"custom_emoji": "u4242_1_by_my_bot"}
+    asyncio.run(handlers["pick_set"](Query("s:")))
+    assert prefs.get(USER_ID)["last"] == {}
 
 
 def test_cors_only_for_studio_origin():

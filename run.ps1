@@ -56,10 +56,26 @@ try {
         [IO.File]::WriteAllLines($envFile, $lines, (New-Object Text.UTF8Encoding $false))
 
         $bot = Start-Process $python -ArgumentList '-m', 'bot' -NoNewWindow -PassThru
-        while (-not $bot.HasExited -and -not $tunnel.HasExited) { Start-Sleep 2 }
+
+        # Туннель иногда выдаёт адрес, который снаружи так и не начинает работать:
+        # проверяем его запросом и, если ответа нет полторы минуты, открываем другой.
+        $alive = $false
+        foreach ($i in 1..30) {
+            Start-Sleep 3
+            if ($bot.HasExited -or $tunnel.HasExited) { break }
+            try {
+                $r = Invoke-WebRequest "$url/api/health" -UseBasicParsing -TimeoutSec 8
+                if ($r.StatusCode -eq 200) { $alive = $true; break }
+            } catch {}
+        }
+        if ($alive) {
+            Write-Host "$(Get-Date -Format T) Туннель проверен: сервер отвечает снаружи."
+            while (-not $bot.HasExited -and -not $tunnel.HasExited) { Start-Sleep 2 }
+        }
 
         if ($bot.HasExited) { Write-Host 'Бот остановился.'; break }
-        Write-Host "$(Get-Date -Format T) Туннель оборвался, открываю новый и перезапускаю бота."
+        if ($tunnel.HasExited) { Write-Host "$(Get-Date -Format T) Туннель оборвался, открываю новый и перезапускаю бота." }
+        else { Write-Host "$(Get-Date -Format T) Туннель не отвечает снаружи, открываю новый и перезапускаю бота."; Stop-Child $tunnel }
         Stop-Child $bot
         Start-Sleep 2
     }
