@@ -88,6 +88,21 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
 
 .toast{position:fixed;bottom:40px;left:50%;transform:translateX(-50%) translateY(20px);background:rgba(8,8,16,0.95);border:1px solid var(--accent);padding:8px 16px;border-radius:6px;font-family:'Share Tech Mono',monospace;font-size:11px;color:var(--neon);opacity:0;transition:all .3s;z-index:100;pointer-events:none;max-width:calc(100% - 32px);text-align:center}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+/* Широкий экран (компьютер): настройки слева, превью и кнопки справа, всегда на виду. */
+.wide-only{display:none}
+@media (min-width:900px){
+  .wrap{max-width:1240px;padding:12px 32px 48px}
+  .header{padding:8px 0 14px}
+  .tabs{max-width:560px;margin:0 auto 6px}
+  .pane.split.active{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px;align-items:start}
+  .col-out{position:sticky;top:12px}
+  .wide-only{display:block}
+  #pane-settings{max-width:560px;margin:0 auto}
+  .preview{padding:24px;min-height:300px;display:flex;align-items:center;justify-content:center}
+  .merge-out canvas{width:380px;height:380px}
+  .drop img{max-height:200px}
+}
 </style>
 </head>
 <body>
@@ -103,7 +118,8 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
   </div>
 
   <!-- ============ GRID ============ -->
-  <div class="pane active" id="pane-grid">
+  <div class="pane split active" id="pane-grid">
+   <div class="col-ctl">
     <div class="section-title">картинка</div>
     <label class="drop" id="drop-main"><input type="file" accept="image/*" id="in-main"><div class="big">🖼</div><div class="lbl">ВЫБРАТЬ ИЛИ ВСТАВИТЬ (CTRL+V)</div></label>
 
@@ -154,6 +170,8 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
       <div class="slider-group" id="g-tol" style="display:none"><div class="slider-label"><span>Допуск фона</span><span class="val" id="v-tol">30</span></div><input type="range" id="s-tol" min="5" max="80" value="30"></div>
     </div>
 
+   </div>
+   <div class="col-out">
     <div class="section-title">превью в чате</div>
     <div class="chips" id="ch-theme" style="margin-bottom:8px">
       <div class="chip active" data-v="dark">тёмная тема</div>
@@ -167,10 +185,12 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
       <button class="btn btn-secondary" id="b-send" disabled>→ в бота</button>
     </div>
     <p class="hint">Клетки в архиве пронумерованы по рядам, слева направо: добавляй в набор в этом же порядке и отправляй подряд. Новый ряд в сообщении — Shift+Enter (на телефоне просто перенос строки).</p>
+   </div>
   </div>
 
   <!-- ============ MERGE ============ -->
-  <div class="pane" id="pane-merge">
+  <div class="pane split" id="pane-merge">
+   <div class="col-ctl">
     <div class="section-title">два стикера</div>
     <div class="row">
       <label class="drop" id="drop-a"><input type="file" accept="image/*" id="in-a"><div class="big">A</div><div class="lbl">ПЕРВЫЙ</div></label>
@@ -190,11 +210,15 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
     <div class="card" style="margin-top:10px">
       <div class="toggle on" id="t-mproc"><div><div class="t">Применить обработку</div><div class="d">Те же настройки, что на вкладке «Сетка»</div></div><div class="sw"></div></div>
     </div>
+   </div>
+   <div class="col-out">
+    <div class="section-title wide-only">результат</div>
     <div class="merge-out"><canvas id="merge-cv" width="512" height="512"></canvas></div>
     <div class="btn-row">
       <button class="btn btn-primary" id="b-mpng" disabled>⬇ PNG 512</button>
       <button class="btn btn-secondary" id="b-mgrid" disabled>→ в сетку</button>
     </div>
+   </div>
   </div>
 
   <!-- ============ SETTINGS ============ -->
@@ -470,6 +494,8 @@ function procOpts(extra) {
 }
 
 /* ---------- grid build ---------- */
+const WIDE = window.matchMedia('(min-width:900px)');
+WIDE.addEventListener('change', () => scheduleBuild());
 function build() {
   if (!SRC) return;
   const T = S.mode === 'emoji' ? 100 : 512;
@@ -487,8 +513,9 @@ function build() {
   TILES = [];
   const grid = $('grid'); grid.innerHTML = '';
   grid.className = 'grid' + (S.mode === 'sticker' ? ' sticker' : '');
-  const cell = S.split === 'whole' ? (S.mode === 'emoji' ? 100 : 180)
-    : S.mode === 'emoji' ? Math.min(44, Math.floor(280 / cols)) : Math.min(110, Math.floor(280 / cols));
+  const wide = WIDE.matches, box = wide ? 460 : 280; // на компьютере превью крупнее
+  const cell = S.split === 'whole' ? (S.mode === 'emoji' ? 100 : wide ? 256 : 180)
+    : S.mode === 'emoji' ? Math.min(wide ? 64 : 44, Math.floor(box / cols)) : Math.min(wide ? 150 : 110, Math.floor(box / cols));
   grid.style.gridTemplateColumns = `repeat(${cols}, ${cell}px)`;
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     const t = document.createElement('canvas'); t.width = T; t.height = T;
