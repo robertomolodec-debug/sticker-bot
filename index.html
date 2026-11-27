@@ -113,11 +113,19 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
       <div class="chip" data-v="sticker">стикеры · 512px</div>
     </div>
 
-    <div class="section-title">размер — сколько клеток займёт</div>
+    <div class="section-title">резать на части?</div>
+    <div class="chips" id="ch-split">
+      <div class="chip active" data-v="whole">целиком · одна штука</div>
+      <div class="chip" data-v="grid">сетка из кусочков</div>
+    </div>
+
+    <div class="section-title" id="st-size">размер — сколько клеток займёт</div>
     <div class="card">
+      <div id="g-size">
       <div class="slider-group"><div class="slider-label"><span>Колонки</span><span class="val" id="v-cols">3</span></div><input type="range" id="s-cols" min="1" max="8" value="3"></div>
       <div class="slider-group"><div class="slider-label"><span>Ряды</span><span class="val" id="v-rows">3</span></div><input type="range" id="s-rows" min="1" max="8" value="3"></div>
       <div class="toggle on" id="t-autorows"><div><div class="t">Ряды по пропорциям</div><div class="d">Ряды считаются сами из формы картинки</div></div><div class="sw"></div></div>
+      </div>
       <div class="chips" id="ch-fit" style="margin-top:8px">
         <div class="chip active" data-v="cover">заполнить (обрезка)</div>
         <div class="chip" data-v="contain">вписать (поля)</div>
@@ -130,6 +138,14 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
       <div class="toggle" id="t-bg"><div><div class="t">Убрать фон</div><div class="d">Заливка от краёв: работает на однотонном фоне</div></div><div class="sw"></div></div>
       <div class="toggle" id="t-outline"><div><div class="t">Белая обводка</div><div class="d">Видно и на тёмной, и на светлой теме</div></div><div class="sw"></div></div>
       <div class="toggle" id="t-adaptive"><div><div class="t">Адаптивные эмодзи</div><div class="d">Одноцветные: Telegram сам перекрасит их под цвет текста темы</div></div><div class="sw"></div></div>
+    </div>
+    <div class="card">
+      <p class="hint" style="margin:0 0 8px">Чёрное → белое. Чисто чёрный рисунок без фона не видно на тёмной теме Telegram, поэтому студия умеет перекрашивать чёрное в белое. Цвета картинки по умолчанию не меняются.</p>
+      <div class="chips" id="ch-dark">
+        <div class="chip active" data-v="off">не менять цвета</div>
+        <div class="chip" data-v="auto">авто (если чёрного &gt; 30%)</div>
+        <div class="chip" data-v="on">всегда</div>
+      </div>
     </div>
     <div class="card">
       <div class="slider-group"><div class="slider-label"><span>Яркость</span><span class="val" id="v-bright">0</span></div><input type="range" id="s-bright" min="-50" max="50" value="0"></div>
@@ -183,15 +199,6 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
 
   <!-- ============ SETTINGS ============ -->
   <div class="pane" id="pane-settings">
-    <div class="section-title">тёмная тема</div>
-    <div class="card">
-      <p class="hint" style="margin:0 0 8px">У большинства людей тёмная тема, и чисто чёрные стикеры на ней не видно. Студия может сама перекрашивать чёрное в белое.</p>
-      <div class="chips" id="ch-dark">
-        <div class="chip" data-v="off">выкл</div>
-        <div class="chip active" data-v="auto">авто (если чёрного &gt; 30%)</div>
-        <div class="chip" data-v="on">всегда</div>
-      </div>
-    </div>
     <div class="section-title">ИИ</div>
     <div class="card">
       <div class="toggle on" id="t-rec"><div><div class="t">Рекомендации для набора</div><div class="d">Когда в наборе будет 20 стикеров, ИИ предложит дозаполнить его похожими</div></div><div class="sw"></div></div>
@@ -211,15 +218,17 @@ try { tg && tg.ready(); tg && tg.expand(); } catch (e) {}
 const API = new URLSearchParams(location.search).get('api'); // адрес бэкенда бота, например ?api=https://bot.example.com
 
 /* ---------- state & persistence ---------- */
-const LS_KEY = 'stickerbot.v1';
+const LS_KEY = 'stickerbot.v2';
 const S = {
-  mode: 'emoji', cols: 3, rows: 3, autoRows: true, fit: 'cover',
+  mode: 'emoji', split: 'whole', cols: 3, rows: 3, autoRows: true, fit: 'contain',
   enhance: true, bg: false, outline: false, adaptive: false,
   bright: 0, contrast: 0, sat: 0, tol: 30,
-  dark: 'auto', rec: true, sort: true, theme: 'dark',
+  dark: 'off', rec: true, sort: true, theme: 'dark',
   layout: 'h', ms: 60, mx: 0, my: 0, mproc: true,
 };
-const PERSIST = ['mode', 'fit', 'enhance', 'outline', 'adaptive', 'dark', 'rec', 'sort', 'theme'];
+const PERSIST = ['mode', 'split', 'fit', 'enhance', 'outline', 'adaptive', 'dark', 'rec', 'sort', 'theme'];
+// Сколько клеток на самом деле: «целиком» — всегда одна.
+const dims = () => S.split === 'whole' ? { cols: 1, rows: 1 } : { cols: S.cols, rows: S.rows };
 try { Object.assign(S, JSON.parse(localStorage.getItem(LS_KEY) || '{}')); } catch (e) {}
 function save() {
   const o = {}; PERSIST.forEach(k => o[k] = S[k]);
@@ -263,6 +272,18 @@ function scheduleMerge() { clearTimeout(scheduleMerge._t); scheduleMerge._t = se
 const both = () => { scheduleBuild(); scheduleMerge(); };
 
 chips('ch-mode', 'mode', () => { limitGrid(); scheduleBuild(); });
+function syncSplit() {
+  const g = S.split === 'grid';
+  $('g-size').style.display = g ? 'block' : 'none';
+  $('st-size').textContent = g ? 'размер — сколько клеток займёт' : 'как уместить в квадрат';
+}
+chips('ch-split', 'split', () => {
+  // целую картинку по умолчанию вписываем без обрезки, сетку — заполняем
+  S.fit = S.split === 'whole' ? 'contain' : 'cover';
+  $('ch-fit').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c.dataset.v === S.fit));
+  save(); syncSplit(); scheduleBuild();
+});
+syncSplit();
 chips('ch-fit', 'fit', scheduleBuild);
 chips('ch-theme', 'theme', () => { $('preview').className = 'preview ' + S.theme; });
 chips('ch-dark', 'dark', both);
@@ -452,7 +473,8 @@ function procOpts(extra) {
 function build() {
   if (!SRC) return;
   const T = S.mode === 'emoji' ? 100 : 512;
-  const W = S.cols * T, H = S.rows * T;
+  const { cols, rows } = dims();
+  const W = cols * T, H = rows * T;
   let cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const x = cv.getContext('2d', { willReadFrequently: true });
   drawFit(x, SRC, 0, 0, W, H, S.fit);
@@ -465,9 +487,10 @@ function build() {
   TILES = [];
   const grid = $('grid'); grid.innerHTML = '';
   grid.className = 'grid' + (S.mode === 'sticker' ? ' sticker' : '');
-  const cell = S.mode === 'emoji' ? Math.min(44, Math.floor(280 / S.cols)) : Math.min(110, Math.floor(280 / S.cols));
-  grid.style.gridTemplateColumns = `repeat(${S.cols}, ${cell}px)`;
-  for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) {
+  const cell = S.split === 'whole' ? (S.mode === 'emoji' ? 100 : 180)
+    : S.mode === 'emoji' ? Math.min(44, Math.floor(280 / cols)) : Math.min(110, Math.floor(280 / cols));
+  grid.style.gridTemplateColumns = `repeat(${cols}, ${cell}px)`;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     const t = document.createElement('canvas'); t.width = T; t.height = T;
     const tx = t.getContext('2d');
     tx.drawImage(cv, c * T, r * T, T, T, 0, 0, T, T);
@@ -487,11 +510,13 @@ function cloneCanvas(src, tint) {
 $('ch-theme').addEventListener('click', () => { if (S.adaptive && S.mode === 'emoji') build(); });
 
 function updateMeta() {
-  const n = S.cols * S.rows, i = LAST_INFO || {};
+  const { cols, rows } = dims();
+  const n = cols * rows, i = LAST_INFO || {};
   const lim = S.mode === 'emoji' ? 200 : 120;
   const lines = [
-    `клеток: <b>${n}</b> (${S.cols}×${S.rows}) · размер: <b>${S.mode === 'emoji' ? '100×100' : '512×512'}</b>`,
-    `тёмного: <b>${Math.round((i.darkShare || 0) * 100)}%</b>` + (i.darkFixed ? ' → <b>перекрашено под тёмную тему</b>' : ''),
+    (n === 1 ? 'одна штука' : `клеток: <b>${n}</b> (${cols}×${rows})`) + ` · размер: <b>${S.mode === 'emoji' ? '100×100' : '512×512'}</b>`,
+    `тёмного: <b>${Math.round((i.darkShare || 0) * 100)}%</b>` + (i.darkFixed ? ' → <b>чёрное перекрашено в белое</b>'
+      : i.darkShare > 0.3 && !(S.adaptive && S.mode === 'emoji') ? ' <span class="warn">— на тёмной теме может быть плохо видно: помогут «Чёрное → белое» или обводка</span>' : ''),
     `лимит набора: <b>${lim}</b>` + (n > lim ? ' <span class="warn">— не влезет в один набор</span>' : ''),
   ];
   if (S.mode === 'sticker' && n > 1) lines.push('<span class="warn">стикеры приходят отдельными сообщениями, ровной сеткой они не встанут; для картинок из кусочков лучше custom emoji</span>');
@@ -506,7 +531,7 @@ function manifest() {
     type: S.mode === 'emoji' ? 'custom_emoji' : 'regular',
     needs_repainting: S.mode === 'emoji' && S.adaptive,
     size: S.mode === 'emoji' ? 100 : 512,
-    cols: S.cols, rows: S.rows,
+    cols: dims().cols, rows: dims().rows,
     order: TILES.map((t, i) => ({ file: tileName(i, t), row: t.r + 1, col: t.c + 1 })),
     dark_fixed: !!(LAST_INFO && LAST_INFO.darkFixed),
   };
@@ -526,7 +551,7 @@ $('b-zip').onclick = async () => {
   const zip = new JSZip();
   for (let i = 0; i < TILES.length; i++) zip.file(tileName(i, TILES[i]), await toBlob(TILES[i].canvas));
   zip.file('manifest.json', JSON.stringify(manifest(), null, 2));
-  download(await zip.generateAsync({ type: 'blob' }), `stickers_${S.mode}_${S.cols}x${S.rows}.zip`);
+  download(await zip.generateAsync({ type: 'blob' }), `stickers_${S.mode}_${dims().cols}x${dims().rows}.zip`);
 };
 $('b-send').onclick = async () => {
   if (!API) { toast('Нет связи с ботом: отправь ему /start и открой студию новой кнопкой'); return; }
