@@ -124,6 +124,42 @@ def _refine_on_plain_background(img: Image.Image, raw: np.ndarray) -> np.ndarray
     return np.asarray(alpha)
 
 
+def _fill_holes(img: Image.Image, raw: np.ndarray, m: np.ndarray) -> np.ndarray:
+    """Закрывает дырки, которые нейросеть пробила внутри персонажа на пёстром фоне.
+
+    Дырка — область «фона», со всех сторон окружённая рисунком. Настоящий просвет (фон под рукой)
+    от ошибки отличаем по цвету: сравниваем, на что цвета области похожи больше — на то, в чём
+    нейросеть уверена как в персонаже, или на то, что она уверенно считает фоном.
+    """
+    low = raw < HAZE_LOW
+    holes, n = ndimage.label(low & ~_flood(low))
+    if not n:
+        return m
+    idx = (np.asarray(img.convert("RGB")) >> 4).astype(np.int32)
+    idx = (idx[..., 0] << 8) | (idx[..., 1] << 4) | idx[..., 2]  # цвет, огрублённый до 16 ступеней на канал
+    inside, outside = raw > 240, raw < 30
+    if not inside.any():
+        return m
+    eps = 1e-4
+    subj = np.log(np.bincount(idx[inside], minlength=4096) / inside.sum() + eps)
+    back_all = np.bincount(idx[outside], minlength=4096)
+    areas = ndimage.sum(np.ones_like(raw, dtype=np.float32), holes, np.arange(1, n + 1))
+    fill = np.zeros(raw.shape, dtype=bool)
+    for i in np.argsort(-areas)[:16] + 1:  # крупные дырки; мелочь не видна и не стоит времени
+        hole = holes == i
+        # Фон оцениваем без самой дырки: иначе она сама себя «узнает» как фон.
+        back = back_all - np.bincount(idx[hole & outside], minlength=4096)
+        back = np.log(back / max(back.sum(), 1) + eps)
+        if (subj - back)[idx[hole]].mean() > 0:
+            fill |= hole
+    if not fill.any():
+        return m
+    # Вместе с дыркой закрываем и полупрозрачную кромку вокруг неё, иначе останется бледное кольцо.
+    reach = ndimage.binary_dilation(fill, iterations=max(2, round(max(raw.shape) * 0.02)))
+    fill = ndimage.binary_propagation(fill, mask=reach & (raw < 235))
+    return np.where(fill, 255, m)
+
+
 def cut(img: Image.Image) -> Image.Image | None:
     """Картинка с прозрачным фоном или None, если нейросети нет."""
     mask = subject_mask(img)
@@ -136,6 +172,7 @@ def cut(img: Image.Image) -> Image.Image | None:
         # Нейросеть оставляет вокруг рисунка полупрозрачный «туман». Обводка превращает его в белые
         # пятна за пределами персонажа, поэтому край делаем резким: слабое — в ноль, сильное — в 255.
         m = np.clip((raw.astype(np.float32) - HAZE_LOW) * 255 / (HAZE_HIGH - HAZE_LOW), 0, 255)
+        m = _fill_holes(out, raw, m)
     alpha = np.minimum(m, np.asarray(out.getchannel("A"))).astype(np.uint8)
     out.putalpha(Image.fromarray(alpha, "L"))
     return out
