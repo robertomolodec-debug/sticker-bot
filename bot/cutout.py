@@ -23,6 +23,8 @@ PLAIN_TOL = 30       # насколько цвет должен совпасть
 MIN_HOLE_SHARE = 0.0004  # «окно» мельче этой доли картинки не трогаем
 HOLE_CONFIDENCE = 250    # средняя уверенность нейросети в области ниже этой — это фон, а не персонаж
 SURE = 252          # выше этого нейросеть уверена, что пиксель — персонаж: такие по цвету не вырезаем
+MIN_SUBJECT_SHARE = 0.03  # нейросеть отметила меньше этой доли кадра — считаем, что персонажа она не нашла
+WHOLE_SHARE = 0.93        # в результате осталось больше этой доли кадра — фон по сути не убран
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 
 _session = None
@@ -168,6 +170,11 @@ def cut(img: Image.Image) -> Image.Image | None:
     out = img.convert("RGBA")
     raw = np.asarray(mask)
     m = _refine_on_plain_background(out, raw)
+    if m is None and (raw >= HAZE_LOW).mean() < MIN_SUBJECT_SHARE:
+        # Нейросеть не нашла персонажа (крупный план во весь кадр, тёмная картинка), а фон пёстрый,
+        # и поправить маску нечем. Остались бы одни обрывки, поэтому картинку не трогаем и сообщаем об этом.
+        out.info["whole"] = True
+        return out
     if m is None:
         # Нейросеть оставляет вокруг рисунка полупрозрачный «туман». Обводка превращает его в белые
         # пятна за пределами персонажа, поэтому край делаем резким: слабое — в ноль, сильное — в 255.
@@ -175,4 +182,5 @@ def cut(img: Image.Image) -> Image.Image | None:
         m = _fill_holes(out, raw, m)
     alpha = np.minimum(m, np.asarray(out.getchannel("A"))).astype(np.uint8)
     out.putalpha(Image.fromarray(alpha, "L"))
+    out.info["whole"] = bool((alpha > 128).mean() > WHOLE_SHARE)  # вырезать оказалось нечего
     return out

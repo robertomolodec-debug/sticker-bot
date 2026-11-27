@@ -145,9 +145,12 @@ def cut_out(data: bytes) -> bytes | None:
 
 def process(
     data: bytes, kind: str, remove_bg: bool = True, outline: bool = True, improve: bool = True, tol: int = 10,
-    smart: bool = True, with_preview: bool = False,
+    smart: bool = True, with_preview: bool = False, notes: list | None = None,
 ):
-    """Готовит одну картинку для набора. Возвращает PNG 100×100 (emoji) или 512×512 (стикер)."""
+    """Готовит одну картинку для набора. Возвращает PNG 100×100 (emoji) или 512×512 (стикер).
+
+    В notes (если передан) попадает "whole", когда нейросеть не смогла отделить персонажа от фона.
+    """
     if kind not in SIDES:
         raise ImagingError("Неизвестный тип набора")
     try:
@@ -159,6 +162,8 @@ def process(
 
     if remove_bg and not _has_alpha(img):
         smart_cut = cutout.cut(img) if smart else None
+        if smart_cut is not None and smart_cut.info.get("whole") and notes is not None:
+            notes.append("whole")
         # нейросеть справляется с цветным и сложным фоном; без неё убираем один цвет от краёв
         img = smart_cut if smart_cut is not None else drop_edge_scraps(remove_background(img, tol))
     if improve:

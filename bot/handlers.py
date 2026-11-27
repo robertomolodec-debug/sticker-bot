@@ -188,9 +188,10 @@ def build_router(settings: Settings, store: SetStore | None = None, prefs: PrefS
             kind = p["kind"]
             try:
                 buf = io.BytesIO()
+                notes: list[str] = []
                 await bot.download(source, destination=buf)
                 png, preview = await asyncio.to_thread(
-                    process, buf.getvalue(), kind, p["remove_bg"], p["outline"], p["improve"], 10, p["smart"], True
+                    process, buf.getvalue(), kind, p["remove_bg"], p["outline"], p["improve"], 10, p["smart"], True, notes
                 )
             except ImagingError as e:
                 await message.reply(str(e))
@@ -201,6 +202,8 @@ def build_router(settings: Settings, store: SetStore | None = None, prefs: PrefS
 
             async def show(text: str) -> None:
                 """Ответ с крупной картинкой результата: в самом эмодзи 100 px мелочей не разглядеть."""
+                if "whole" in notes:
+                    text += "\n\nОтделить персонажа от фона на этой картинке не получилось, оставил её целиком."
                 try:
                     await message.reply_photo(BufferedInputFile(preview, filename="preview.jpg"), caption=text)
                 except TelegramAPIError:
