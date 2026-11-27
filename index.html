@@ -522,6 +522,35 @@ function shrink(src, w, h) {
   return cur;
 }
 
+// Режим «целиком» для рисунка без фона: обрабатываем всю картинку (ничего не обрезая),
+// находим сам рисунок и вписываем его в квадрат B×B с полями, чтобы влезла и обводка.
+// Возвращает null, если картинка непрозрачная: тогда работает обычное «заполнить/вписать».
+function cutout(B, outPx, adaptive) {
+  const s = Math.min(B / SRC.width, B / SRC.height);
+  const w = Math.max(1, Math.round(SRC.width * s)), h = Math.max(1, Math.round(SRC.height * s));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.imageSmoothingQuality = 'high'; x.drawImage(SRC, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h);
+  const info = processData(d, procOpts({ adaptive }));
+  const p = d.data;
+  let x0 = w, y0 = h, x1 = -1, y1 = -1, clear = 0;
+  for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) {
+    if (p[(yy * w + xx) * 4 + 3] > 16) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; }
+    else clear++;
+  }
+  if (x1 < 0 || clear < w * h * 0.01) return null;
+  LAST_INFO = info;
+  x.putImageData(d, 0, 0);
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+  const pad = outPx + Math.round(B * 0.02);
+  const k = Math.min((B - 2 * pad) / bw, (B - 2 * pad) / bh);
+  const out = document.createElement('canvas'); out.width = B; out.height = B;
+  const ox = out.getContext('2d'); ox.imageSmoothingQuality = 'high';
+  ox.drawImage(c, x0, y0, bw, bh, (B - bw * k) / 2, (B - bh * k) / 2, bw * k, bh * k);
+  return out;
+}
+
 function procOpts(extra) {
   return Object.assign({ bg: S.bg, tol: S.tol, enhance: S.enhance, bright: S.bright, contrast: S.contrast, sat: S.sat, dark: S.dark, adaptive: false }, extra);
 }
@@ -537,14 +566,18 @@ function build() {
   // Обрабатываем в увеличенном размере и только потом уменьшаем: на 100 px тонкие контуры
   // размываются, заливка фона протекает сквозь них внутрь рисунка, а края выходят рваными.
   const ss = Math.max(1, Math.min(S.mode === 'emoji' ? 6 : 2, Math.floor(2048 / Math.max(W, H))));
-  let big = document.createElement('canvas'); big.width = W * ss; big.height = H * ss;
-  const x = big.getContext('2d', { willReadFrequently: true });
-  drawFit(x, SRC, 0, 0, W * ss, H * ss, S.fit);
-  const d = x.getImageData(0, 0, W * ss, H * ss);
   const adaptive = S.adaptive && S.mode === 'emoji';
-  LAST_INFO = processData(d, procOpts({ adaptive }));
-  x.putImageData(d, 0, 0);
-  if (S.outline && !adaptive) big = addOutline(big, Math.max(2, Math.round(T * ss * 0.03)));
+  const outPx = S.outline && !adaptive ? Math.max(2, Math.round(T * ss * 0.03)) : 0;
+  let big = S.split === 'whole' ? cutout(T * ss, outPx, adaptive) : null;
+  if (!big) {
+    big = document.createElement('canvas'); big.width = W * ss; big.height = H * ss;
+    const x = big.getContext('2d', { willReadFrequently: true });
+    drawFit(x, SRC, 0, 0, W * ss, H * ss, S.fit);
+    const d = x.getImageData(0, 0, W * ss, H * ss);
+    LAST_INFO = processData(d, procOpts({ adaptive }));
+    x.putImageData(d, 0, 0);
+  }
+  if (outPx) big = addOutline(big, outPx);
   const cv = shrink(big, W, H);
 
   TILES = [];
