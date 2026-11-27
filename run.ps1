@@ -1,6 +1,7 @@
-﻿# Запуск одной командой: открывает временный https-туннель (localhost.run),
+﻿# Запуск одной командой: открывает временный https-туннель (Cloudflare quick tunnel),
 # вписывает его адрес в .env и запускает бота. Если туннель оборвался,
 # открывает новый и перезапускает бота. Ctrl+C останавливает всё.
+# Нужен cloudflared: winget install Cloudflare.cloudflared
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
@@ -10,32 +11,39 @@ $port = 8080
 $m = Select-String -Path $envFile -Pattern '^API_PORT=(\d+)' | Select-Object -First 1
 if ($m) { $port = [int]$m.Matches[0].Groups[1].Value }
 
+$cloudflared = (Get-Command cloudflared -ErrorAction SilentlyContinue).Source
+if (-not $cloudflared) {
+    $cloudflared = Get-ChildItem 'C:\Program Files*\cloudflared\cloudflared.exe' -ErrorAction SilentlyContinue |
+        Select-Object -First 1 -ExpandProperty FullName
+}
+if (-not $cloudflared) { throw 'Не найден cloudflared. Установи: winget install Cloudflare.cloudflared' }
+
 $python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 $log = Join-Path $env:TEMP 'sticker-bot-tunnel.log'
-$err = Join-Path $env:TEMP 'sticker-bot-tunnel.err'
-$sshArgs = @('-T', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ServerAliveInterval=30', '-o', 'ExitOnForwardFailure=yes',
-    '-R', "80:127.0.0.1:$port", 'nokey@localhost.run')
-$ssh = $null
+$out = Join-Path $env:TEMP 'sticker-bot-tunnel.out'
+$tunnelArgs = @('tunnel', '--url', "http://127.0.0.1:$port", '--no-autoupdate')
+$tunnel = $null
 $bot = $null
 
 function Stop-Child($p) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
 
 try {
     while ($true) {
-        Remove-Item $log, $err -ErrorAction SilentlyContinue
-        $ssh = Start-Process ssh -ArgumentList $sshArgs -RedirectStandardOutput $log -RedirectStandardError $err -WindowStyle Hidden -PassThru
+        Remove-Item $log, $out -ErrorAction SilentlyContinue
+        # cloudflared пишет журнал в stderr
+        $tunnel = Start-Process $cloudflared -ArgumentList $tunnelArgs -RedirectStandardOutput $out -RedirectStandardError $log -WindowStyle Hidden -PassThru
 
         $url = $null
-        foreach ($i in 1..40) {
+        foreach ($i in 1..60) {
             Start-Sleep -Milliseconds 500
-            if ($ssh.HasExited) { break }
+            if ($tunnel.HasExited) { break }
             if (Test-Path $log) {
-                $hit = Select-String -Path $log -Pattern 'https://[a-z0-9.-]+\.lhr\.life' | Select-Object -Last 1
+                $hit = Select-String -Path $log -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' | Select-Object -First 1
                 if ($hit) { $url = $hit.Matches[0].Value; break }
             }
         }
         if (-not $url) {
-            Stop-Child $ssh
+            Stop-Child $tunnel
             Write-Host "$(Get-Date -Format T) Туннель не открылся, пробую снова через 15 секунд."
             Start-Sleep 15
             continue
@@ -48,7 +56,7 @@ try {
         [IO.File]::WriteAllLines($envFile, $lines, (New-Object Text.UTF8Encoding $false))
 
         $bot = Start-Process $python -ArgumentList '-m', 'bot' -NoNewWindow -PassThru
-        while (-not $bot.HasExited -and -not $ssh.HasExited) { Start-Sleep 2 }
+        while (-not $bot.HasExited -and -not $tunnel.HasExited) { Start-Sleep 2 }
 
         if ($bot.HasExited) { Write-Host 'Бот остановился.'; break }
         Write-Host "$(Get-Date -Format T) Туннель оборвался, открываю новый и перезапускаю бота."
@@ -58,5 +66,5 @@ try {
 }
 finally {
     Stop-Child $bot
-    Stop-Child $ssh
+    Stop-Child $tunnel
 }
