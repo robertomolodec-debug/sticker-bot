@@ -5,12 +5,12 @@ from pathlib import Path
 
 import uvicorn
 from aiogram import Bot, Dispatcher
-from aiogram.types import MenuButtonDefault, MenuButtonWebApp, WebAppInfo
+from aiogram.types import BotCommand, MenuButtonDefault, MenuButtonWebApp, WebAppInfo
 
 from .api import create_app
 from .config import load_settings
 from .handlers import build_router
-from .store import SetStore
+from .store import PrefStore, SetStore
 
 
 async def main() -> None:
@@ -29,12 +29,17 @@ async def main() -> None:
     else:
         await bot.set_chat_menu_button(menu_button=MenuButtonDefault())
 
-    store = SetStore(Path(__file__).resolve().parent.parent / "data" / "sets.json")
+    data = Path(__file__).resolve().parent.parent / "data"
+    store, prefs = SetStore(data / "sets.json"), PrefStore(data / "prefs.json")
+    await bot.set_my_commands([
+        BotCommand(command="start", description="Что я умею и кнопка студии"),
+        BotCommand(command="settings", description="Что делать с картинкой из чата"),
+    ])
     dp = Dispatcher()
-    dp.include_router(build_router(settings, store))
+    dp.include_router(build_router(settings, store, prefs))
 
     server = uvicorn.Server(
-        uvicorn.Config(create_app(bot, me.username, settings, store), host=settings.api_host, port=settings.api_port, log_level="info")
+        uvicorn.Config(create_app(bot, me.username, settings, store, prefs), host=settings.api_host, port=settings.api_port, log_level="info")
     )
     polling = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
     try:

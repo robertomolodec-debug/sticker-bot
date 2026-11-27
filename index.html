@@ -64,7 +64,14 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
 .btn[disabled]{opacity:.4;pointer-events:none}
 .field{display:block;width:100%;padding:10px 12px;border-radius:6px;border:1px solid var(--border);background:rgba(6,6,14,0.8);color:var(--text);font-family:'Rajdhani',sans-serif;font-size:14px;font-weight:500;outline:none}
 .field:focus{border-color:var(--accent)}
-.field option{background:#0a0a14;color:var(--text)}
+.set-list{display:flex;flex-direction:column;gap:6px;max-height:232px;overflow-y:auto}
+.set-item{display:flex;align-items:center;gap:10px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;cursor:pointer;user-select:none}
+.set-item.active{border-color:var(--accent);background:rgba(139,92,246,0.14)}
+.set-item .pic{flex:0 0 40px;width:40px;height:40px;border-radius:6px;background:var(--tg-dark-bubble);display:flex;align-items:center;justify-content:center;font-size:20px;color:var(--neon);overflow:hidden}
+.set-item .pic img{width:100%;height:100%;object-fit:contain}
+.set-item .nm{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.set-item .ct{font-family:'Share Tech Mono',monospace;font-size:10px;color:var(--text2)}
+.set-item>div:last-child{min-width:0}
 
 .drop{display:block;border:1px dashed rgba(167,139,250,0.35);border-radius:var(--radius);padding:22px 12px;text-align:center;cursor:pointer;background:rgba(6,6,14,0.6);position:relative}
 .drop input{position:absolute;inset:0;opacity:0;cursor:pointer}
@@ -185,7 +192,7 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
 
     <div class="section-title">куда отправить</div>
     <div class="card">
-      <select class="field" id="sel-set"><option value="">＋ новый набор</option></select>
+      <div class="set-list" id="set-list"></div>
       <input class="field" id="in-title" maxlength="64" placeholder="Название нового набора (необязательно)" style="margin-top:8px">
       <p class="hint" id="set-hint" style="margin-bottom:0"></p>
     </div>
@@ -622,27 +629,43 @@ function updateMeta() {
 }
 
 /* ---------- куда отправить: новый набор или один из своих ---------- */
-let SETS = []; // [{name, title, type, repaint}] — список ведёт бот
+let SETS = [];     // [{name, title, type, repaint, count, thumb}] — список ведёт бот
+let LAST = {};     // последний набор каждого типа: он выбран по умолчанию
+const PICK = {};   // что выбрано сейчас для каждого типа; '' — новый набор
+const kindNow = () => S.mode === 'emoji' ? 'custom_emoji' : 'regular';
+const targetSet = () => PICK[kindNow()] || '';
 function renderSets() {
-  const sel = $('sel-set'), keep = sel.value;
-  const kind = S.mode === 'emoji' ? 'custom_emoji' : 'regular';
+  const kind = kindNow();
   const mine = SETS.filter(s => s.type === kind);
-  sel.innerHTML = '';
-  sel.add(new Option('＋ новый набор', ''));
-  mine.forEach(s => sel.add(new Option('добавить в «' + s.title + '»' + (s.repaint ? ' (адаптивный)' : ''), s.name)));
-  sel.value = mine.some(s => s.name === keep) ? keep : '';
-  $('in-title').style.display = sel.value ? 'none' : 'block';
+  if (!(kind in PICK)) PICK[kind] = LAST[kind] || '';
+  if (!mine.some(s => s.name === PICK[kind])) PICK[kind] = '';
+  const box = $('set-list'); box.innerHTML = '';
+  const item = (name, title, sub, thumb) => {
+    const el = document.createElement('div'); el.className = 'set-item' + (PICK[kind] === name ? ' active' : '');
+    const pic = document.createElement('div'); pic.className = 'pic';
+    if (thumb) { const im = document.createElement('img'); im.src = thumb; pic.appendChild(im); } else pic.textContent = name ? '🧩' : '＋';
+    const txt = document.createElement('div');
+    const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = title;
+    const ct = document.createElement('div'); ct.className = 'ct'; ct.textContent = sub;
+    txt.append(nm, ct); el.append(pic, txt);
+    el.onclick = () => { PICK[kind] = name; renderSets(); };
+    box.appendChild(el);
+  };
+  const lim = kind === 'custom_emoji' ? 200 : 120;
+  item('', 'Новый набор', 'создать отдельный');
+  mine.forEach(s => item(s.name, s.title + (s.repaint ? ' (адаптивный)' : ''),
+    (s.count != null ? `${s.count} из ${lim}` : 'добавить сюда') + (s.name === LAST[kind] ? ' · последний' : ''), s.thumb));
+  $('in-title').style.display = PICK[kind] ? 'none' : 'block';
   const what = S.mode === 'emoji' ? 'custom emoji' : 'стикеров';
   $('set-hint').textContent = !API ? 'Список наборов появится, когда студия открыта кнопкой из бота.'
     : mine.length ? '' : `Наборов ${what}, собранных этим ботом, пока нет. Старый набор появится здесь, если прислать боту ссылку на него.`;
 }
-$('sel-set').onchange = renderSets;
 async function loadSets() {
   if (!API || !(tg && tg.initData)) { renderSets(); return; }
   try {
     const fd = new FormData(); fd.append('init_data', tg.initData);
     const r = await fetch(API.replace(/\/$/, '') + '/api/stickers/sets', { method: 'POST', body: fd });
-    if (r.ok) SETS = (await r.json()).sets || [];
+    if (r.ok) { const j = await r.json(); SETS = j.sets || []; LAST = j.last || {}; for (const k in PICK) delete PICK[k]; }
   } catch (e) {}
   renderSets();
 }
@@ -684,7 +707,7 @@ $('b-send').onclick = async () => {
   fd.append('init_data', (tg && tg.initData) || '');
   fd.append('manifest', JSON.stringify(manifest()));
   fd.append('settings', JSON.stringify({ dark: S.dark, rec: S.rec, sort: S.sort }));
-  if ($('sel-set').value) fd.append('set_name', $('sel-set').value);
+  if (targetSet()) fd.append('set_name', targetSet());
   else fd.append('title', $('in-title').value.trim());
   for (let i = 0; i < TILES.length; i++) fd.append('tiles', await toBlob(TILES[i].canvas), tileName(i, TILES[i]));
   try {

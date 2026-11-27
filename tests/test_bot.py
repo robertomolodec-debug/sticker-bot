@@ -168,7 +168,8 @@ def test_sets_are_listed_and_extended():
     c = client(bot)
     assert post(c, title="Мои").status_code == 200
     sets = c.post("/api/stickers/sets", data={"init_data": make_init_data()}).json()["sets"]
-    assert len(sets) == 1 and sets[0]["title"] == "Мои" and sets[0]["type"] == "custom_emoji"
+    assert bot.created["title"] == "Мои"
+    assert len(sets) == 1 and sets[0]["type"] == "custom_emoji" and sets[0]["count"] == 3
     assert c.post("/api/stickers/sets", data={"init_data": ""}).status_code == 401
 
     name = sets[0]["name"]
@@ -198,6 +199,63 @@ def test_store_persists(tmp_path):
     assert [x["name"] for x in SetStore(path).list(1)] == ["u1_6_by_b", "u1_5_by_b"]
     s.remove(1, "u1_5_by_b")
     assert [x["title"] for x in SetStore(path).list(1)] == ["B"] and SetStore(path).list(2) == []
+
+
+def test_last_set_is_remembered_and_titles_are_numbered():
+    bot = FakeBot()
+    c = client(bot)
+    names = ["01.png"]
+    one = {"type": "custom_emoji", "cols": 1, "rows": 1, "order": [{"file": "01.png"}]}
+    send = lambda: c.post(  # noqa: E731
+        "/api/stickers/upload",
+        data={"init_data": make_init_data(), "manifest": json.dumps(one), "settings": "{}"},
+        files=[("tiles", (n, make_png(100, 100), "image/png")) for n in names],
+    )
+    assert send().status_code == 200 and bot.created["title"] == "Emoji 1"
+    assert send().status_code == 200 and bot.created["title"] == "Emoji 2"
+    r = c.post("/api/stickers/sets", data={"init_data": make_init_data()}).json()
+    assert r["last"]["custom_emoji"] == bot.created["name"]
+    assert r["sets"][0]["count"] == 3 and r["sets"][0]["title"] == "Old set"  # из Telegram, не из памяти
+
+
+def test_imaging_cuts_background_and_keeps_subject():
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+
+    from bot.imaging import process
+
+    src = Image.new("RGB", (600, 400), "white")
+    d = ImageDraw.Draw(src)
+    d.ellipse((20, 100, 580, 300), fill=(225, 228, 235), outline="black", width=3)  # светлое внутри контура
+    buf = BytesIO()
+    src.save(buf, "JPEG", quality=80)
+
+    for kind, side in (("custom_emoji", 100), ("regular", 512)):
+        out = Image.open(BytesIO(process(buf.getvalue(), kind))).convert("RGBA")
+        assert out.size == (side, side)
+        assert out.getpixel((1, 1))[3] == 0 and out.getpixel((side // 2, 2))[3] == 0  # фон убран
+        r, g, b, a = out.getpixel((side // 2, side // 2))
+        assert a == 255 and min(r, g, b) > 200  # светлая заливка осталась
+        box = out.getchannel("A").point(lambda v: 255 if v > 40 else 0).getbbox()
+        assert box[0] >= 1 and box[2] <= side - 1  # рисунок с обводкой не упирается в края
+
+    plain = Image.open(BytesIO(process(buf.getvalue(), "regular", remove_bg=False, outline=False))).convert("RGBA")
+    assert plain.getpixel((256, 256))[3] == 255 and plain.getpixel((5, 256))[3] == 255  # фон на месте
+
+
+def test_prefs_persist(tmp_path):
+    from bot.store import PrefStore
+
+    path = tmp_path / "prefs.json"
+    p = PrefStore(path)
+    assert p.get(1)["remove_bg"] is True and p.get(1)["kind"] == "custom_emoji"
+    p.set(1, "outline", False)
+    p.set_last(1, "regular", "u1_5_by_b")
+    again = PrefStore(path).get(1)
+    assert again["outline"] is False and again["last"] == {"regular": "u1_5_by_b"}
+    p.set_last(1, "regular", None)
+    assert PrefStore(path).get(1)["last"] == {}
 
 
 def test_cors_only_for_studio_origin():

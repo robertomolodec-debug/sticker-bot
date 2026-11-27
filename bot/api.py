@@ -1,4 +1,7 @@
 """HTTP-сервер для студии: принимает клетки и создаёт набор."""
+import asyncio
+import base64
+import io
 import json
 import logging
 
@@ -8,15 +11,21 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .auth import AuthError, verify_init_data
 from .config import Settings
+from .handlers import new_title
 from .stickers import KINDS, MAX_FILE_BYTES, StickerError, Tile, add_to_set, create_set
-from .store import SetStore
+from .store import PrefStore, SetStore
 
 log = logging.getLogger(__name__)
+MAX_LISTED = 30
 MAX_TILES = max(k[2] for k in KINDS.values())
 
 
-def create_app(bot, bot_username: str, settings: Settings, store: SetStore | None = None) -> FastAPI:
+def create_app(
+    bot, bot_username: str, settings: Settings, store: SetStore | None = None, prefs: PrefStore | None = None
+) -> FastAPI:
     store = store or SetStore()
+    prefs = prefs or PrefStore()
+    thumbs: dict[str, str] = {}  # картинки первых стикеров, чтобы не качать их при каждом открытии студии
     app = FastAPI(title="sticker-bot", docs_url=None, redoc_url=None)
     app.add_middleware(
         CORSMiddleware,
@@ -64,9 +73,13 @@ def create_app(bot, bot_username: str, settings: Settings, store: SetStore | Non
                 store.add(user.id, set_name, set_title, kind, bool(man.get("needs_repainting")))
                 text = f"Добавил {len(loaded)} в набор «{set_title}», теперь в нём {total}: {link}"
             else:
+                if not title.strip() and (man.get("cols"), man.get("rows")) in ((1, 1), (None, None)) and kind in KINDS:
+                    title = new_title(kind, store.list(user.id))  # одиночные картинки: «Emoji 3», а не десять «Emoji»
                 link, name, set_title = await create_set(bot, bot_username, user.id, man, loaded, title)
                 store.add(user.id, name, set_title, kind, bool(man.get("needs_repainting")))
+                set_name = name
                 text = f"Набор готов: {link}"
+            prefs.set_last(user.id, kind, set_name)
         except StickerError as e:
             raise HTTPException(400, str(e)) from None
         except TelegramAPIError as e:
@@ -89,6 +102,31 @@ def create_app(bot, bot_username: str, settings: Settings, store: SetStore | Non
             user = verify_init_data(settings.bot_token, init_data, settings.init_data_max_age)
         except AuthError as e:
             raise HTTPException(401, str(e)) from None
-        return {"sets": store.list(user.id)}
+        described = await asyncio.gather(*(describe(user.id, s) for s in store.list(user.id)[:MAX_LISTED]))
+        return {"sets": [s for s in described if s], "last": prefs.get(user.id)["last"]}
+
+    async def describe(user_id: int, s: dict) -> dict | None:
+        """Дополняет запись о наборе тем, что знает Telegram: название, размер, картинка первого стикера."""
+        try:
+            st = await bot.get_sticker_set(name=s["name"])
+        except TelegramAPIError as e:
+            if "STICKERSET_INVALID" in str(e):
+                store.remove(user_id, s["name"])  # набор удалили в Telegram
+                return None
+            return s
+        out = {**s, "title": st.title, "count": len(st.stickers)}
+        try:
+            first = st.stickers[0]
+            key = first.file_unique_id
+            if key not in thumbs:
+                buf = io.BytesIO()
+                await bot.download(first.thumbnail or first, destination=buf)
+                raw = buf.getvalue()
+                mime = "image/png" if raw[:4] == b"\x89PNG" else "image/webp"
+                thumbs[key] = f"data:{mime};base64," + base64.b64encode(raw).decode()
+            out["thumb"] = thumbs[key]
+        except Exception:  # без картинки список всё равно полезен
+            pass
+        return out
 
     return app
