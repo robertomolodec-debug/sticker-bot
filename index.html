@@ -170,7 +170,7 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
       <div class="slider-group"><div class="slider-label"><span>Яркость</span><span class="val" id="v-bright">0</span></div><input type="range" id="s-bright" min="-50" max="50" value="0"></div>
       <div class="slider-group"><div class="slider-label"><span>Контраст</span><span class="val" id="v-contrast">0</span></div><input type="range" id="s-contrast" min="-50" max="80" value="0"></div>
       <div class="slider-group"><div class="slider-label"><span>Насыщенность</span><span class="val" id="v-sat">0</span></div><input type="range" id="s-sat" min="-100" max="100" value="0"></div>
-      <div class="slider-group" id="g-tol" style="display:none"><div class="slider-label"><span>Допуск фона</span><span class="val" id="v-tol">30</span></div><input type="range" id="s-tol" min="5" max="80" value="30"></div>
+      <div class="slider-group" id="g-tol" style="display:none"><div class="slider-label"><span>Допуск фона</span><span class="val" id="v-tol">10</span></div><input type="range" id="s-tol" min="2" max="60" value="10"></div>
     </div>
 
    </div>
@@ -256,7 +256,7 @@ const LS_KEY = 'stickerbot.v2';
 const S = {
   mode: 'emoji', split: 'whole', cols: 3, rows: 3, autoRows: true, fit: 'contain',
   enhance: true, bg: false, outline: false, adaptive: false,
-  bright: 0, contrast: 0, sat: 0, tol: 30,
+  bright: 0, contrast: 0, sat: 0, tol: 10,
   dark: 'off', rec: true, sort: true, theme: 'dark',
   layout: 'h', ms: 60, mx: 0, my: 0, mproc: true,
 };
@@ -509,6 +509,19 @@ function drawFit(ctx, img, x, y, w, h, fit) {
   ctx.restore();
 }
 
+// Плавное уменьшение: по шагам не больше чем вдвое, иначе браузер даёт рваные края.
+function shrink(src, w, h) {
+  let cur = src;
+  while (cur.width > w || cur.height > h) {
+    const nw = Math.max(w, Math.ceil(cur.width / 2)), nh = Math.max(h, Math.ceil(cur.height / 2));
+    const c = document.createElement('canvas'); c.width = nw; c.height = nh;
+    const cx = c.getContext('2d'); cx.imageSmoothingEnabled = true; cx.imageSmoothingQuality = 'high';
+    cx.drawImage(cur, 0, 0, nw, nh);
+    cur = c;
+  }
+  return cur;
+}
+
 function procOpts(extra) {
   return Object.assign({ bg: S.bg, tol: S.tol, enhance: S.enhance, bright: S.bright, contrast: S.contrast, sat: S.sat, dark: S.dark, adaptive: false }, extra);
 }
@@ -521,14 +534,18 @@ function build() {
   const T = S.mode === 'emoji' ? 100 : 512;
   const { cols, rows } = dims();
   const W = cols * T, H = rows * T;
-  let cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-  const x = cv.getContext('2d', { willReadFrequently: true });
-  drawFit(x, SRC, 0, 0, W, H, S.fit);
-  const d = x.getImageData(0, 0, W, H);
+  // Обрабатываем в увеличенном размере и только потом уменьшаем: на 100 px тонкие контуры
+  // размываются, заливка фона протекает сквозь них внутрь рисунка, а края выходят рваными.
+  const ss = Math.max(1, Math.min(S.mode === 'emoji' ? 6 : 2, Math.floor(2048 / Math.max(W, H))));
+  let big = document.createElement('canvas'); big.width = W * ss; big.height = H * ss;
+  const x = big.getContext('2d', { willReadFrequently: true });
+  drawFit(x, SRC, 0, 0, W * ss, H * ss, S.fit);
+  const d = x.getImageData(0, 0, W * ss, H * ss);
   const adaptive = S.adaptive && S.mode === 'emoji';
   LAST_INFO = processData(d, procOpts({ adaptive }));
   x.putImageData(d, 0, 0);
-  if (S.outline && !adaptive) cv = addOutline(cv, Math.max(2, Math.round(T * 0.03)));
+  if (S.outline && !adaptive) big = addOutline(big, Math.max(2, Math.round(T * ss * 0.03)));
+  const cv = shrink(big, W, H);
 
   TILES = [];
   const grid = $('grid'); grid.innerHTML = '';
