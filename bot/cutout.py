@@ -10,13 +10,15 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 log = logging.getLogger(__name__)
 MODEL_PATH = Path(__file__).resolve().parent.parent / "data" / "models" / "isnet-anime.onnx"
 MODEL_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-anime.onnx"
 SIDE = 1024
 HAZE_LOW, HAZE_HIGH = 110, 200  # уверенность нейросети: ниже — фон, выше — рисунок
+UNIFORM_SPREAD = 28  # насколько цвет фона может гулять, чтобы считать его однотонным
+TRAPPED_TOL = 30     # насколько цвет внутри рисунка должен совпасть с фоном, чтобы считаться фоном
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 
 _session = None
@@ -70,6 +72,28 @@ def subject_mask(img: Image.Image) -> Image.Image | None:
     return mask.resize(img.size, Image.LANCZOS)
 
 
+def _trapped_background(img: Image.Image, raw: np.ndarray, alpha: np.ndarray) -> np.ndarray:
+    """Куски фона, замкнутые внутри рисунка (между ног, под рукой): нейросеть оставляет их как часть персонажа.
+
+    Срабатывает только на однотонном фоне: берём его цвет там, где нейросеть уверена, что это фон,
+    и убираем внутри рисунка заметные по размеру области того же цвета.
+    """
+    none = np.zeros(alpha.shape, dtype=bool)
+    rgb = np.asarray(img.convert("RGB")).astype(np.int16)
+    outside = raw < 30
+    if outside.mean() < 0.05:
+        return none
+    bg = np.median(rgb[outside], axis=0)
+    dist = np.sqrt(((rgb - bg) ** 2).sum(axis=2))
+    if np.percentile(dist[outside], 90) > UNIFORM_SPREAD:
+        return none  # фон пёстрый: по цвету его от рисунка не отличить
+    same = Image.fromarray(np.where((dist < TRAPPED_TOL) & (alpha > 0), 255, 0).astype(np.uint8), "L")
+    # мелочь того же цвета (румянец, блик) не трогаем: остаются только области крупнее ~1% стороны
+    k = max(3, (round(max(alpha.shape) * 0.01) // 2) * 2 + 1)
+    same = same.filter(ImageFilter.MinFilter(k)).filter(ImageFilter.MaxFilter(k + 2))
+    return np.asarray(same) > 0
+
+
 def cut(img: Image.Image) -> Image.Image | None:
     """Картинка с прозрачным фоном или None, если нейросети нет."""
     mask = subject_mask(img)
@@ -81,5 +105,6 @@ def cut(img: Image.Image) -> Image.Image | None:
     m = np.asarray(mask).astype(np.float32)
     m = np.clip((m - HAZE_LOW) * 255 / (HAZE_HIGH - HAZE_LOW), 0, 255)
     alpha = np.minimum(m, np.asarray(out.getchannel("A"))).astype(np.uint8)
+    alpha[_trapped_background(out, np.asarray(mask), alpha)] = 0
     out.putalpha(Image.fromarray(alpha, "L"))
     return out
