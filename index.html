@@ -386,7 +386,17 @@ function removeBg(d, tol) {
   const border = [];
   for (let x = 0; x < w; x++) { border.push(idx(x, 0), idx(x, h - 1)); }
   for (let y = 0; y < h; y++) { border.push(idx(0, y), idx(w - 1, y)); }
-  const med = ch => { const a = border.map(i => p[i + ch]).sort((m, n) => m - n); return a[a.length >> 1]; };
+  // Прозрачные поля (картинка вписана в квадрат) цветом фона не считаются:
+  // берём только непрозрачные пиксели рамки, а если их нет — пиксели на границе с полями.
+  let sample = border.filter(i => p[i + 3] >= 250);
+  if (!sample.length) {
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = idx(x, y);
+      if (p[i + 3] >= 250 && (p[i - 1] < 250 || p[i + 7] < 250 || p[i - w * 4 + 3] < 250 || p[i + w * 4 + 3] < 250)) sample.push(i);
+    }
+  }
+  if (!sample.length) return;
+  const med = ch => { const a = sample.map(i => p[i + ch]).sort((m, n) => m - n); return a[a.length >> 1]; };
   const br = med(0), bgc = med(1), bb = med(2);
   const seen = new Uint8Array(w * h);
   const stack = [];
