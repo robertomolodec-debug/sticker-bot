@@ -13,6 +13,7 @@ from bot.api import create_app
 from bot.auth import AuthError, verify_init_data
 from bot.config import Settings
 from bot.stickers import StickerError, Tile, order_tiles, png_size, set_name, validate
+from bot.store import SetStore
 
 TOKEN = "123456:TEST-TOKEN-not-real"
 USER_ID = 4242
@@ -57,6 +58,13 @@ class FakeBot:
 
     async def send_message(self, chat_id, text):
         self.messages.append((chat_id, text))
+
+    async def get_sticker_set(self, name):
+        from types import SimpleNamespace
+        return SimpleNamespace(title="Old set", sticker_type=self.existing_type, stickers=[None] * self.existing_count)
+
+    existing_type = "custom_emoji"
+    existing_count = 3
 
 
 # ---------- auth ----------
@@ -118,12 +126,12 @@ def client(bot):
     return TestClient(create_app(bot, "my_bot", Settings(bot_token=TOKEN, webapp_url="https://x.github.io/app/")))
 
 
-def post(c, n=6, init=None, side=100, kind="custom_emoji"):
+def post(c, n=6, init=None, side=100, kind="custom_emoji", **extra):
     names = [f"{i + 1:02d}.png" for i in range(n)]
     manifest = {"type": kind, "needs_repainting": False, "cols": 3, "rows": 2, "order": [{"file": x} for x in names]}
     return c.post(
         "/api/stickers/upload",
-        data={"init_data": make_init_data() if init is None else init, "manifest": json.dumps(manifest), "settings": "{}"},
+        data={"init_data": make_init_data() if init is None else init, "manifest": json.dumps(manifest), "settings": "{}", **extra},
         files=[("tiles", (x, make_png(side, side), "image/png")) for x in names],
     )
 
@@ -153,6 +161,43 @@ def test_upload_rejects_bad_auth_and_bad_size():
     assert post(client(bot), init=make_init_data(token="999:OTHER")).status_code == 401
     assert post(client(bot), side=64).status_code == 400
     assert bot.created is None
+
+
+def test_sets_are_listed_and_extended():
+    bot = FakeBot()
+    c = client(bot)
+    assert post(c, title="Мои").status_code == 200
+    sets = c.post("/api/stickers/sets", data={"init_data": make_init_data()}).json()["sets"]
+    assert len(sets) == 1 and sets[0]["title"] == "Мои" and sets[0]["type"] == "custom_emoji"
+    assert c.post("/api/stickers/sets", data={"init_data": ""}).status_code == 401
+
+    name = sets[0]["name"]
+    r = post(c, n=2, set_name=name)
+    assert r.status_code == 200, r.text
+    assert len(bot.added) == 2 and all(a["name"] == name for a in bot.added)
+    assert "теперь в нём 5" in bot.messages[-1][1]
+
+
+def test_add_to_set_refusals():
+    bot = FakeBot()
+    c = client(bot)
+    assert post(c, n=1, set_name="u1111_1000_by_my_bot").status_code == 400  # чужой набор
+    assert post(c, n=1, set_name="somebody_else_pack").status_code == 400
+    mine = f"u{USER_ID}_1000_by_my_bot"
+    assert post(c, n=1, side=512, kind="regular", set_name=mine).status_code == 400  # другой тип
+    bot.existing_count = 199
+    assert post(c, n=2, set_name=mine).status_code == 400  # не влезет
+    assert bot.added == [] and bot.created is None
+
+
+def test_store_persists(tmp_path):
+    path = tmp_path / "data" / "sets.json"
+    SetStore(path).add(1, "u1_5_by_b", "A", "regular")
+    s = SetStore(path)
+    s.add(1, "u1_6_by_b", "B", "custom_emoji", True)
+    assert [x["name"] for x in SetStore(path).list(1)] == ["u1_6_by_b", "u1_5_by_b"]
+    s.remove(1, "u1_5_by_b")
+    assert [x["title"] for x in SetStore(path).list(1)] == ["B"] and SetStore(path).list(2) == []
 
 
 def test_cors_only_for_studio_origin():

@@ -62,6 +62,9 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
 .btn-secondary{background:transparent;color:var(--text);border:1px solid var(--border)}
 .btn-row{display:flex;gap:8px;margin-top:8px}.btn-row .btn{flex:1}
 .btn[disabled]{opacity:.4;pointer-events:none}
+.field{display:block;width:100%;padding:10px 12px;border-radius:6px;border:1px solid var(--border);background:rgba(6,6,14,0.8);color:var(--text);font-family:'Rajdhani',sans-serif;font-size:14px;font-weight:500;outline:none}
+.field:focus{border-color:var(--accent)}
+.field option{background:#0a0a14;color:var(--text)}
 
 .drop{display:block;border:1px dashed rgba(167,139,250,0.35);border-radius:var(--radius);padding:22px 12px;text-align:center;cursor:pointer;background:rgba(6,6,14,0.6);position:relative}
 .drop input{position:absolute;inset:0;opacity:0;cursor:pointer}
@@ -180,6 +183,13 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
     <div class="preview dark" id="preview"><div class="bubble"><div class="grid" id="grid"><div class="hint" style="margin:0;padding:20px">Загрузи картинку</div></div></div></div>
     <div class="meta" id="meta"></div>
 
+    <div class="section-title">куда отправить</div>
+    <div class="card">
+      <select class="field" id="sel-set"><option value="">＋ новый набор</option></select>
+      <input class="field" id="in-title" maxlength="64" placeholder="Название нового набора (необязательно)" style="margin-top:8px">
+      <p class="hint" id="set-hint" style="margin-bottom:0"></p>
+    </div>
+
     <div class="btn-row">
       <button class="btn btn-primary" id="b-zip" disabled>⬇ ZIP</button>
       <button class="btn btn-secondary" id="b-send" disabled>→ в бота</button>
@@ -227,7 +237,7 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
     <div class="card">
       <div class="toggle on" id="t-rec"><div><div class="t">Рекомендации для набора</div><div class="d">Когда в наборе будет 20 стикеров, ИИ предложит дозаполнить его похожими</div></div><div class="sw"></div></div>
       <div class="toggle on" id="t-sort"><div><div class="t">Авто-сортировка по темам</div><div class="d">Кидаешь пачку фото, стикеров и гифок, ИИ раскладывает их по наборам</div></div><div class="sw"></div></div>
-      <p class="hint warn">ИИ-функции работают на стороне бота. Пока бэкенд не подключён, здесь сохраняются только сами настройки.</p>
+      <p class="hint warn">ИИ пока не подключён: эти два переключателя ничего не делают, студия только запоминает выбор. Вся обработка картинок сейчас — обычные алгоритмы без нейросетей.</p>
     </div>
     <p class="hint">Настройки хранятся в этом браузере. <span id="api-state"></span></p>
   </div>
@@ -295,7 +305,7 @@ function scheduleBuild() { clearTimeout(rebuildT); rebuildT = setTimeout(build, 
 function scheduleMerge() { clearTimeout(scheduleMerge._t); scheduleMerge._t = setTimeout(merge, 60); }
 const both = () => { scheduleBuild(); scheduleMerge(); };
 
-chips('ch-mode', 'mode', () => { limitGrid(); scheduleBuild(); });
+chips('ch-mode', 'mode', () => { limitGrid(); renderSets(); scheduleBuild(); });
 function syncSplit() {
   const g = S.split === 'grid';
   $('g-size').style.display = g ? 'block' : 'none';
@@ -561,6 +571,33 @@ function updateMeta() {
   $('meta').innerHTML = lines.join('<br>');
 }
 
+/* ---------- куда отправить: новый набор или один из своих ---------- */
+let SETS = []; // [{name, title, type, repaint}] — список ведёт бот
+function renderSets() {
+  const sel = $('sel-set'), keep = sel.value;
+  const kind = S.mode === 'emoji' ? 'custom_emoji' : 'regular';
+  const mine = SETS.filter(s => s.type === kind);
+  sel.innerHTML = '';
+  sel.add(new Option('＋ новый набор', ''));
+  mine.forEach(s => sel.add(new Option('добавить в «' + s.title + '»' + (s.repaint ? ' (адаптивный)' : ''), s.name)));
+  sel.value = mine.some(s => s.name === keep) ? keep : '';
+  $('in-title').style.display = sel.value ? 'none' : 'block';
+  const what = S.mode === 'emoji' ? 'custom emoji' : 'стикеров';
+  $('set-hint').textContent = !API ? 'Список наборов появится, когда студия открыта кнопкой из бота.'
+    : mine.length ? '' : `Наборов ${what}, собранных этим ботом, пока нет. Старый набор появится здесь, если прислать боту ссылку на него.`;
+}
+$('sel-set').onchange = renderSets;
+async function loadSets() {
+  if (!API || !(tg && tg.initData)) { renderSets(); return; }
+  try {
+    const fd = new FormData(); fd.append('init_data', tg.initData);
+    const r = await fetch(API.replace(/\/$/, '') + '/api/stickers/sets', { method: 'POST', body: fd });
+    if (r.ok) SETS = (await r.json()).sets || [];
+  } catch (e) {}
+  renderSets();
+}
+loadSets();
+
 /* ---------- export ---------- */
 const toBlob = c => new Promise(r => c.toBlob(r, 'image/png'));
 function manifest() {
@@ -597,6 +634,8 @@ $('b-send').onclick = async () => {
   fd.append('init_data', (tg && tg.initData) || '');
   fd.append('manifest', JSON.stringify(manifest()));
   fd.append('settings', JSON.stringify({ dark: S.dark, rec: S.rec, sort: S.sort }));
+  if ($('sel-set').value) fd.append('set_name', $('sel-set').value);
+  else fd.append('title', $('in-title').value.trim());
   for (let i = 0; i < TILES.length; i++) fd.append('tiles', await toBlob(TILES[i].canvas), tileName(i, TILES[i]));
   try {
     let r;

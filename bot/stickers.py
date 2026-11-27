@@ -70,18 +70,49 @@ def set_name(user_id: int, bot_username: str, now: float | None = None) -> str:
 def default_title(manifest: dict) -> str:
     what = "Emoji" if manifest.get("type") == "custom_emoji" else "Stickers"
     cols, rows = manifest.get("cols"), manifest.get("rows")
-    return f"{what} {cols}×{rows}" if cols and rows else what
+    return f"{what} {cols}×{rows}" if cols and rows and (cols, rows) != (1, 1) else what
 
 
-async def create_set(bot, bot_username: str, user_id: int, manifest: dict, tiles: list[Tile], title: str = "") -> str:
-    """Создаёт набор у пользователя и возвращает ссылку на него."""
+def owns_set(name: str, user_id: int, bot_username: str) -> bool:
+    """Набор создан этим ботом для этого пользователя (имя вида u<id>_<время>_by_<бот>)."""
+    prefix, suffix = f"u{user_id}_", f"_by_{bot_username}"
+    middle = name[len(prefix):len(name) - len(suffix)]
+    return name.startswith(prefix) and name.endswith(suffix) and middle.isdigit()
+
+
+def set_link(kind: str, name: str) -> str:
+    return KINDS[kind][3] + name
+
+
+def _sticker(t: Tile) -> InputSticker:
+    return InputSticker(sticker=BufferedInputFile(t.data, filename=t.name), format="static", emoji_list=[DEFAULT_EMOJI])
+
+
+async def add_to_set(bot, bot_username: str, user_id: int, name: str, manifest: dict, tiles: list[Tile]) -> tuple[str, str, int]:
+    """Дописывает клетки в уже существующий набор. Возвращает (ссылка, название, сколько стало)."""
+    sticker_type, _ = validate(manifest, tiles)
+    if not owns_set(name, user_id, bot_username):
+        raise StickerError("Это не твой набор")
+    tiles = order_tiles(manifest, tiles)
+    current = await bot.get_sticker_set(name=name)
+    if current.sticker_type != sticker_type:
+        raise StickerError("Этот набор другого типа: стикеры и custom emoji нельзя смешивать")
+    limit = KINDS[manifest["type"]][2]
+    have = len(current.stickers)
+    if have + len(tiles) > limit:
+        raise StickerError(f"Не влезет: в наборе уже {have}, добавляешь {len(tiles)}, лимит {limit}")
+    for t in tiles:
+        await bot.add_sticker_to_set(user_id=user_id, name=name, sticker=_sticker(t))
+    return set_link(manifest["type"], name), current.title, have + len(tiles)
+
+
+async def create_set(bot, bot_username: str, user_id: int, manifest: dict, tiles: list[Tile], title: str = "") -> tuple[str, str, str]:
+    """Создаёт набор у пользователя. Возвращает (ссылка, имя набора, название)."""
     sticker_type, repaint = validate(manifest, tiles)
     tiles = order_tiles(manifest, tiles)
     name = set_name(user_id, bot_username)
     title = (title.strip() or default_title(manifest))[:64]
-
-    def sticker(t: Tile) -> InputSticker:
-        return InputSticker(sticker=BufferedInputFile(t.data, filename=t.name), format="static", emoji_list=[DEFAULT_EMOJI])
+    sticker = _sticker
 
     await bot.create_new_sticker_set(
         user_id=user_id,
@@ -93,4 +124,4 @@ async def create_set(bot, bot_username: str, user_id: int, manifest: dict, tiles
     )
     for t in tiles[FIRST_BATCH:]:
         await bot.add_sticker_to_set(user_id=user_id, name=name, sticker=sticker(t))
-    return KINDS[manifest["type"]][3] + name
+    return set_link(manifest["type"], name), name, title

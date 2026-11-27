@@ -1,6 +1,7 @@
 """Запуск: python -m bot. Поднимает бота (long polling) и HTTP-сервер для студии в одном процессе."""
 import asyncio
 import logging
+from pathlib import Path
 
 import uvicorn
 from aiogram import Bot, Dispatcher
@@ -9,6 +10,7 @@ from aiogram.types import MenuButtonDefault, MenuButtonWebApp, WebAppInfo
 from .api import create_app
 from .config import load_settings
 from .handlers import build_router
+from .store import SetStore
 
 
 async def main() -> None:
@@ -27,11 +29,12 @@ async def main() -> None:
     else:
         await bot.set_chat_menu_button(menu_button=MenuButtonDefault())
 
+    store = SetStore(Path(__file__).resolve().parent.parent / "data" / "sets.json")
     dp = Dispatcher()
-    dp.include_router(build_router(settings))
+    dp.include_router(build_router(settings, store))
 
     server = uvicorn.Server(
-        uvicorn.Config(create_app(bot, me.username, settings), host=settings.api_host, port=settings.api_port, log_level="info")
+        uvicorn.Config(create_app(bot, me.username, settings, store), host=settings.api_host, port=settings.api_port, log_level="info")
     )
     polling = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
     try:
