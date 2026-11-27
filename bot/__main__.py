@@ -7,6 +7,7 @@ import uvicorn
 from aiogram import Bot, Dispatcher
 from aiogram.types import BotCommand, MenuButtonDefault, MenuButtonWebApp, WebAppInfo
 
+from . import cutout
 from .api import create_app
 from .config import load_settings
 from .handlers import build_router
@@ -35,6 +36,9 @@ async def main() -> None:
         BotCommand(command="start", description="Что я умею и кнопка студии"),
         BotCommand(command="settings", description="Что делать с картинкой из чата"),
     ])
+    # Нейросеть грузится несколько секунд: делаем это заранее, а не на первой картинке пользователя.
+    warmup = asyncio.create_task(asyncio.to_thread(cutout.available))
+    warmup.add_done_callback(lambda t: logging.info("Нейросеть для вырезания: %s", "готова" if t.result() else "нет"))
     dp = Dispatcher()
     dp.include_router(build_router(settings, store, prefs))
 

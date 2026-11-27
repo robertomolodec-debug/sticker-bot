@@ -167,6 +167,22 @@ def build_router(settings: Settings, store: SetStore | None = None, prefs: PrefS
         if (source.file_size or 0) > 15 * 1024 * 1024:
             await message.reply("Файл слишком большой, пришли картинку до 15 МБ.")
             return
+        # Сразу отвечаем, что картинка принята: обработка идёт несколько секунд, и молчание выглядит как поломка.
+        try:
+            status = await message.reply("⏳ Принял, обрабатываю…" if not locks[uid].locked() else "⏳ Принял, в очереди…")
+        except TelegramAPIError:
+            status = None
+        try:
+            await handle(message, source)
+        finally:
+            if status:
+                try:
+                    await status.delete()
+                except TelegramAPIError:
+                    pass
+
+    async def handle(message: Message, source) -> None:
+        uid, bot = message.from_user.id, message.bot
         async with locks[uid]:
             p = prefs.get(uid)
             kind = p["kind"]
