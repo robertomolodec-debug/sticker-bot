@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageFilter
+from scipy import ndimage
 
 log = logging.getLogger(__name__)
 MODEL_PATH = Path(__file__).resolve().parent.parent / "data" / "models" / "isnet-anime.onnx"
@@ -18,7 +19,10 @@ MODEL_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet
 SIDE = 1024
 HAZE_LOW, HAZE_HIGH = 110, 200  # уверенность нейросети: ниже — фон, выше — рисунок
 UNIFORM_SPREAD = 28  # насколько цвет фона может гулять, чтобы считать его однотонным
-TRAPPED_TOL = 30     # насколько цвет внутри рисунка должен совпасть с фоном, чтобы считаться фоном
+PLAIN_TOL = 30       # насколько цвет должен совпасть с фоном, чтобы считаться фоном
+MIN_HOLE_SHARE = 0.0004  # «окно» мельче этой доли картинки не трогаем
+HOLE_CONFIDENCE = 250    # средняя уверенность нейросети в области ниже этой — это фон, а не персонаж
+SURE = 252          # выше этого нейросеть уверена, что пиксель — персонаж: такие по цвету не вырезаем
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 
 _session = None
@@ -72,26 +76,52 @@ def subject_mask(img: Image.Image) -> Image.Image | None:
     return mask.resize(img.size, Image.LANCZOS)
 
 
-def _trapped_background(img: Image.Image, raw: np.ndarray, alpha: np.ndarray) -> np.ndarray:
-    """Куски фона, замкнутые внутри рисунка (между ног, под рукой): нейросеть оставляет их как часть персонажа.
+def _flood(passable: np.ndarray) -> np.ndarray:
+    """Что достижимо от краёв картинки, если идти только по разрешённым пикселям."""
+    labels, _ = ndimage.label(passable)
+    edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+    return np.isin(labels, edge[edge > 0])
 
-    Срабатывает только на однотонном фоне: берём его цвет там, где нейросеть уверена, что это фон,
-    и убираем внутри рисунка заметные по размеру области того же цвета.
+
+def _refine_on_plain_background(img: Image.Image, raw: np.ndarray) -> np.ndarray | None:
+    """Уточняет маску нейросети, когда фон однотонный. Возвращает альфу или None, если фон пёстрый.
+
+    Нейросеть ошибается в обе стороны: теряет часть персонажа (ногу, ухо) и прихватывает фон
+    между ног. На однотонном фоне это поправимо: фон — то, что того же цвета и связано с краем
+    картинки; персонаж — всё остальное, что соединено с местами, где нейросеть в нём уверена.
+    Сами цвета персонажа не трогаем: белое лицо на белом фоне остаётся, раз нейросеть в нём уверена.
     """
-    none = np.zeros(alpha.shape, dtype=bool)
     rgb = np.asarray(img.convert("RGB")).astype(np.int16)
     outside = raw < 30
     if outside.mean() < 0.05:
-        return none
+        return None
     bg = np.median(rgb[outside], axis=0)
     dist = np.sqrt(((rgb - bg) ** 2).sum(axis=2))
     if np.percentile(dist[outside], 90) > UNIFORM_SPREAD:
-        return none  # фон пёстрый: по цвету его от рисунка не отличить
-    same = Image.fromarray(np.where((dist < TRAPPED_TOL) & (alpha > 0), 255, 0).astype(np.uint8), "L")
-    # мелочь того же цвета (румянец, блик) не трогаем: остаются только области крупнее ~1% стороны
-    k = max(3, (round(max(alpha.shape) * 0.01) // 2) * 2 + 1)
-    same = same.filter(ImageFilter.MinFilter(k)).filter(ImageFilter.MaxFilter(k + 2))
-    return np.asarray(same) > 0
+        return None
+    like = dist < PLAIN_TOL
+    background = _flood(like & (raw < SURE))  # цвет фона + связь с краем + нейросеть не уверена, что это персонаж
+    free = ~background & ~(like & (raw < HAZE_LOW))  # замкнутые «окна», которые нейросеть сама сочла фоном, не возвращаем
+
+    labels, _ = ndimage.label(free)
+    sure = np.unique(labels[(raw > 200) & free])  # куски, в которых есть уверенные пиксели персонажа
+    subject = np.isin(labels, sure[sure > 0])
+
+    # Замкнутые «окна» цвета фона (между ног, под рукой), которые нейросеть оставила в персонаже.
+    # Отличаем их от частей персонажа того же цвета (белое лицо на белом фоне) по уверенности
+    # нейросети для всей области: в окнах она заметно ниже, чем в самом рисунке.
+    holes, n = ndimage.label(like & subject)
+    if n:
+        ids = np.arange(1, n + 1)
+        area = ndimage.sum(np.ones_like(raw, dtype=np.float32), holes, ids)
+        conf = ndimage.mean(raw.astype(np.float32), holes, ids)
+        drop = ids[(area >= raw.size * MIN_HOLE_SHARE) & (conf < HOLE_CONFIDENCE)]
+        subject &= ~np.isin(holes, drop)
+    if subject.sum() < 0.6 * (raw > 128).sum():
+        return None  # что-то пошло не так: лучше оставить маску нейросети как есть
+    alpha = Image.fromarray(np.where(subject, 255, 0).astype(np.uint8), "L")
+    alpha = alpha.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(0.7))  # без каймы цвета фона
+    return np.asarray(alpha)
 
 
 def cut(img: Image.Image) -> Image.Image | None:
@@ -100,11 +130,12 @@ def cut(img: Image.Image) -> Image.Image | None:
     if mask is None:
         return None
     out = img.convert("RGBA")
-    # Нейросеть оставляет вокруг рисунка полупрозрачный «туман». Обводка превращает его в белые
-    # пятна за пределами персонажа, поэтому край делаем резким: слабое — в ноль, сильное — в 255.
-    m = np.asarray(mask).astype(np.float32)
-    m = np.clip((m - HAZE_LOW) * 255 / (HAZE_HIGH - HAZE_LOW), 0, 255)
+    raw = np.asarray(mask)
+    m = _refine_on_plain_background(out, raw)
+    if m is None:
+        # Нейросеть оставляет вокруг рисунка полупрозрачный «туман». Обводка превращает его в белые
+        # пятна за пределами персонажа, поэтому край делаем резким: слабое — в ноль, сильное — в 255.
+        m = np.clip((raw.astype(np.float32) - HAZE_LOW) * 255 / (HAZE_HIGH - HAZE_LOW), 0, 255)
     alpha = np.minimum(m, np.asarray(out.getchannel("A"))).astype(np.uint8)
-    alpha[_trapped_background(out, np.asarray(mask), alpha)] = 0
     out.putalpha(Image.fromarray(alpha, "L"))
     return out
