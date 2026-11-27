@@ -8,7 +8,7 @@ from collections import defaultdict
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
+from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
 
 from .config import Settings
 from .imaging import ImagingError, process
@@ -173,8 +173,8 @@ def build_router(settings: Settings, store: SetStore | None = None, prefs: PrefS
             try:
                 buf = io.BytesIO()
                 await bot.download(source, destination=buf)
-                png = await asyncio.to_thread(
-                    process, buf.getvalue(), kind, p["remove_bg"], p["outline"], p["improve"], 10, p["smart"]
+                png, preview = await asyncio.to_thread(
+                    process, buf.getvalue(), kind, p["remove_bg"], p["outline"], p["improve"], 10, p["smart"], True
                 )
             except ImagingError as e:
                 await message.reply(str(e))
@@ -182,6 +182,13 @@ def build_router(settings: Settings, store: SetStore | None = None, prefs: PrefS
             except TelegramAPIError as e:
                 await message.reply(f"Не смог скачать картинку: {e.message}")
                 return
+
+            async def show(text: str) -> None:
+                """Ответ с крупной картинкой результата: в самом эмодзи 100 px мелочей не разглядеть."""
+                try:
+                    await message.reply_photo(BufferedInputFile(preview, filename="preview.jpg"), caption=text)
+                except TelegramAPIError:
+                    await message.reply(text)
 
             me = await bot.me()
             manifest = {"type": kind, "cols": 1, "rows": 1}
@@ -192,7 +199,7 @@ def build_router(settings: Settings, store: SetStore | None = None, prefs: PrefS
                     try:
                         link, title, total = await add_to_set(bot, me.username, uid, target, manifest, tiles)
                         store.add(uid, target, title, kind)
-                        await message.reply(f"Добавил в «{title}», теперь в нём {total}: {link}")
+                        await show(f"Добавил в «{title}», теперь в нём {total}: {link}")
                         return
                     except StickerError:
                         pass  # набор полон или другого типа: ниже начнём новый
@@ -203,7 +210,7 @@ def build_router(settings: Settings, store: SetStore | None = None, prefs: PrefS
                 link, name, title = await create_set(bot, me.username, uid, manifest, tiles, new_title(kind, store.list(uid)))
                 store.add(uid, name, title, kind)
                 prefs.set_last(uid, kind, name)
-                await message.reply(f"Новый набор «{title}»: {link}\nСледующие картинки кладу в него. Настройки: /settings")
+                await show(f"Новый набор «{title}»: {link}\nСледующие картинки кладу в него. Настройки: /settings")
             except StickerError as e:
                 await message.reply(str(e))
             except TelegramAPIError as e:

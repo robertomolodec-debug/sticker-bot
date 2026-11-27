@@ -99,6 +99,14 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
 .toast{position:fixed;bottom:40px;left:50%;transform:translateX(-50%) translateY(20px);background:rgba(8,8,16,0.95);border:1px solid var(--accent);padding:8px 16px;border-radius:6px;font-family:'Share Tech Mono',monospace;font-size:11px;color:var(--neon);opacity:0;transition:all .3s;z-index:100;pointer-events:none;max-width:calc(100% - 32px);text-align:center}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 
+.preview{cursor:zoom-in}
+.zoom{position:fixed;inset:0;z-index:200;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;cursor:zoom-out}
+.zoom.show{display:flex}
+.zoom.dark{background:var(--tg-dark)}
+.zoom.light{background:var(--tg-light)}
+.zoom canvas{display:block;max-width:96vw;max-height:calc(100vh - 60px)}
+.zoom-hint{font-family:'Share Tech Mono',monospace;font-size:11px;letter-spacing:1px;color:#8a8aa8;text-align:center;padding:0 12px}
+
 /* Широкий экран (компьютер): настройки слева, превью и кнопки справа, всегда на виду. */
 .wide-only{display:none}
 @media (min-width:900px){
@@ -189,6 +197,7 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
       <div class="chip" data-v="light">светлая тема</div>
     </div>
     <div class="preview dark" id="preview"><div class="bubble"><div class="grid" id="grid"><div class="hint" style="margin:0;padding:20px">Загрузи картинку</div></div></div></div>
+    <p class="hint" style="margin-top:6px">Нажми на превью, чтобы рассмотреть результат крупно.</p>
     <div class="meta" id="meta"></div>
 
     <div class="section-title">куда отправить</div>
@@ -251,6 +260,7 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
   </div>
 </div>
 
+<div class="zoom" id="zoom"><div id="zoom-pic"></div><div class="zoom-hint">крупный вид · нажми, чтобы закрыть</div></div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -603,7 +613,18 @@ WIDE.addEventListener('change', () => scheduleBuild());
 /* Вырезание нейросетью на стороне бота: справляется с цветным и сложным фоном.
    Пока ответа нет или бот недоступен, работает обычное удаление одного цвета от краёв. */
 let SRC_CUT = null, CUT_STATE = '', cutSeq = 0; // CUT_STATE: '', 'wait', 'ok', 'fail'
-let PIC = null, PIC_BG = false;                  // что сейчас обрабатываем и нужно ли убирать фон по цвету
+let LAST_BIG = null; // результат в крупном размере, до уменьшения: для просмотра по нажатию на превью
+function openZoom() {
+  if (!LAST_BIG) return;
+  const z = $('zoom'), box = $('zoom-pic');
+  const side = Math.floor(Math.min(window.innerWidth, window.innerHeight - 60) * 0.92);
+  const k = Math.min(side / LAST_BIG.width, side / LAST_BIG.height);
+  const c = document.createElement('canvas'); c.width = Math.round(LAST_BIG.width * k); c.height = Math.round(LAST_BIG.height * k);
+  const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(LAST_BIG, 0, 0, c.width, c.height);
+  box.innerHTML = ''; box.appendChild(c);
+  z.className = 'zoom show ' + S.theme;
+}
+let PIC = null, PIC_BG = false;                 // что сейчас обрабатываем и нужно ли убирать фон по цвету
 const smartWanted = () => S.bg && S.smart && API && tg && tg.initData;
 async function requestCut() {
   if (!SRC || !smartWanted() || SRC_CUT || CUT_STATE === 'wait') return;
@@ -632,7 +653,7 @@ function build() {
   // размываются, заливка фона протекает сквозь них внутрь рисунка, а края выходят рваными.
   const ss = Math.max(1, Math.min(S.mode === 'emoji' ? 6 : 2, Math.floor(2048 / Math.max(W, H))));
   const adaptive = S.adaptive && S.mode === 'emoji';
-  const outPx = S.outline && !adaptive ? Math.max(2, Math.round(T * ss * 0.03)) : 0;
+  const outPx = S.outline && !adaptive ? Math.max(2, Math.round(T * ss * 0.022)) : 0;
   let big = S.split === 'whole' ? cutout(T * ss, outPx, adaptive) : null;
   if (!big) {
     big = document.createElement('canvas'); big.width = W * ss; big.height = H * ss;
@@ -643,6 +664,7 @@ function build() {
     x.putImageData(d, 0, 0);
   }
   if (outPx) big = addOutline(big, outPx);
+  LAST_BIG = big;
   const cv = shrink(big, W, H);
 
   TILES = [];
@@ -669,6 +691,8 @@ function cloneCanvas(src, tint) {
   if (tint) { x.globalCompositeOperation = 'source-in'; x.fillStyle = S.theme === 'dark' ? '#f5f5f5' : '#000000'; x.fillRect(0, 0, c.width, c.height); }
   return c;
 }
+$('preview').onclick = openZoom;
+$('zoom').onclick = () => { $('zoom').className = 'zoom'; };
 $('ch-theme').addEventListener('click', () => { if (S.adaptive && S.mode === 'emoji') build(); });
 
 function updateMeta() {

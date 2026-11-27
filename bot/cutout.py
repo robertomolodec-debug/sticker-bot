@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 MODEL_PATH = Path(__file__).resolve().parent.parent / "data" / "models" / "isnet-anime.onnx"
 MODEL_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-anime.onnx"
 SIDE = 1024
+HAZE_LOW, HAZE_HIGH = 110, 200  # уверенность нейросети: ниже — фон, выше — рисунок
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 
 _session = None
@@ -75,7 +76,10 @@ def cut(img: Image.Image) -> Image.Image | None:
     if mask is None:
         return None
     out = img.convert("RGBA")
-    alpha = np.minimum(np.asarray(mask), np.asarray(out.getchannel("A")))
-    alpha = np.where(alpha < 12, 0, alpha).astype(np.uint8)  # гасим слабый «туман» на месте фона
+    # Нейросеть оставляет вокруг рисунка полупрозрачный «туман». Обводка превращает его в белые
+    # пятна за пределами персонажа, поэтому край делаем резким: слабое — в ноль, сильное — в 255.
+    m = np.asarray(mask).astype(np.float32)
+    m = np.clip((m - HAZE_LOW) * 255 / (HAZE_HIGH - HAZE_LOW), 0, 255)
+    alpha = np.minimum(m, np.asarray(out.getchannel("A"))).astype(np.uint8)
     out.putalpha(Image.fromarray(alpha, "L"))
     return out

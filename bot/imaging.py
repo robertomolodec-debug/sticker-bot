@@ -12,6 +12,7 @@ from . import cutout
 SIDES = {"custom_emoji": 100, "regular": 512}
 WORK = {"custom_emoji": 400, "regular": 512}  # эмодзи собираем крупно и уменьшаем: края выходят ровнее
 MAX_SOURCE = 1024
+PREVIEW_SIDE = 640
 MAX_BYTES = 500 * 1024
 LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 
@@ -112,7 +113,10 @@ def fit_square(img: Image.Image, side: int, pad: int) -> Image.Image:
 def add_outline(img: Image.Image, px: int) -> Image.Image:
     """Белая обводка вокруг рисунка: видно и на тёмной, и на светлой теме."""
     solid = img.getchannel("A").point(lambda v: 255 if v > 40 else 0)
-    grown = solid.filter(ImageFilter.GaussianBlur(px * 0.6)).point(lambda v: min(255, v * 12))
+    # расширяем силуэт ровно на px, скругляем углы и оставляем чёткий край без свечения
+    grown = solid.filter(ImageFilter.MaxFilter(2 * px + 1))
+    grown = grown.filter(ImageFilter.GaussianBlur(px / 2)).point(lambda v: 255 if v > 127 else 0)
+    grown = grown.filter(ImageFilter.GaussianBlur(0.8))
     under = Image.new("RGBA", img.size, (255, 255, 255, 0))
     under.putalpha(grown)
     return Image.alpha_composite(under, img)
@@ -140,8 +144,9 @@ def cut_out(data: bytes) -> bytes | None:
 
 
 def process(
-    data: bytes, kind: str, remove_bg: bool = True, outline: bool = True, improve: bool = True, tol: int = 10, smart: bool = True
-) -> bytes:
+    data: bytes, kind: str, remove_bg: bool = True, outline: bool = True, improve: bool = True, tol: int = 10,
+    smart: bool = True, with_preview: bool = False,
+):
     """Готовит одну картинку для набора. Возвращает PNG 100×100 (emoji) или 512×512 (стикер)."""
     if kind not in SIDES:
         raise ImagingError("Неизвестный тип набора")
@@ -160,15 +165,27 @@ def process(
         img = enhance(img)
 
     work, side = WORK[kind], SIDES[kind]
-    px = max(2, round(work * 0.03)) if outline else 0
+    px = max(2, round(work * 0.022)) if outline else 0
     pad = px + round(work * 0.02) if (outline or _has_alpha(img)) else 0
     img = fit_square(img, work, pad)
     if outline:
         img = add_outline(img, px)
+    large = img
     if work != side:
         img = img.resize((side, side), Image.LANCZOS)
 
     out = _png(img)
     if len(out) > MAX_BYTES:  # фотография в PNG бывает тяжелее лимита Telegram
         out = _png(img.quantize(256, method=Image.Quantize.FASTOCTREE))
-    return out
+    if not with_preview:
+        return out
+    return out, _preview(large)
+
+
+def _preview(img: Image.Image) -> bytes:
+    """Крупная картинка результата на тёмном фоне чата: на ней видно то, что в эмодзи 100 px не разглядеть."""
+    img = img.resize((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
+    back = Image.new("RGBA", img.size, (14, 22, 33, 255))
+    buf = io.BytesIO()
+    Image.alpha_composite(back, img).convert("RGB").save(buf, "JPEG", quality=92)
+    return buf.getvalue()
