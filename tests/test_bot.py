@@ -233,7 +233,7 @@ def test_imaging_cuts_background_and_keeps_subject():
     src.save(buf, "JPEG", quality=80)
 
     for kind, side in (("custom_emoji", 100), ("regular", 512)):
-        out = Image.open(BytesIO(process(buf.getvalue(), kind))).convert("RGBA")
+        out = Image.open(BytesIO(process(buf.getvalue(), kind, smart=False))).convert("RGBA")
         assert out.size == (side, side)
         assert out.getpixel((1, 1))[3] == 0 and out.getpixel((side // 2, 2))[3] == 0  # фон убран
         r, g, b, a = out.getpixel((side // 2, side // 2))

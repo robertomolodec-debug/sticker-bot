@@ -7,6 +7,8 @@ import io
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
+from . import cutout
+
 SIDES = {"custom_emoji": 100, "regular": 512}
 WORK = {"custom_emoji": 400, "regular": 512}  # эмодзи собираем крупно и уменьшаем: края выходят ровнее
 MAX_SOURCE = 1024
@@ -122,7 +124,24 @@ def _png(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def process(data: bytes, kind: str, remove_bg: bool = True, outline: bool = True, improve: bool = True, tol: int = 10) -> bytes:
+def cut_out(data: bytes) -> bytes | None:
+    """Для студии: вырезает рисунок нейросетью и отдаёт PNG с прозрачным фоном. None, если нейросети нет."""
+    try:
+        img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGBA")
+    except Exception:
+        raise ImagingError("Не смог прочитать картинку") from None
+    img.thumbnail((MAX_SOURCE, MAX_SOURCE), Image.LANCZOS)
+    out = cutout.cut(img)
+    if out is None:
+        return None
+    buf = io.BytesIO()
+    out.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def process(
+    data: bytes, kind: str, remove_bg: bool = True, outline: bool = True, improve: bool = True, tol: int = 10, smart: bool = True
+) -> bytes:
     """Готовит одну картинку для набора. Возвращает PNG 100×100 (emoji) или 512×512 (стикер)."""
     if kind not in SIDES:
         raise ImagingError("Неизвестный тип набора")
@@ -134,7 +153,9 @@ def process(data: bytes, kind: str, remove_bg: bool = True, outline: bool = True
     img.thumbnail((MAX_SOURCE, MAX_SOURCE), Image.LANCZOS)
 
     if remove_bg and not _has_alpha(img):
-        img = drop_edge_scraps(remove_background(img, tol))
+        smart_cut = cutout.cut(img) if smart else None
+        # нейросеть справляется с цветным и сложным фоном; без неё убираем один цвет от краёв
+        img = smart_cut if smart_cut is not None else drop_edge_scraps(remove_background(img, tol))
     if improve:
         img = enhance(img)
 

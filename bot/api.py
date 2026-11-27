@@ -6,17 +6,19 @@ import json
 import logging
 
 from aiogram.exceptions import TelegramAPIError
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from .auth import AuthError, verify_init_data
 from .config import Settings
 from .handlers import new_title
+from .imaging import ImagingError, cut_out
 from .stickers import KINDS, MAX_FILE_BYTES, StickerError, Tile, add_to_set, create_set
 from .store import PrefStore, SetStore
 
 log = logging.getLogger(__name__)
 MAX_LISTED = 30
+MAX_CUTOUT_BYTES = 15 * 1024 * 1024
 MAX_TILES = max(k[2] for k in KINDS.values())
 
 
@@ -94,6 +96,24 @@ def create_app(
         except TelegramAPIError as e:  # набор уже собран, ссылку вернём в ответе
             log.warning("Не смог написать пользователю %s: %s", user.id, e)
         return {"ok": True, "link": link, "count": len(loaded)}
+
+    @app.post("/api/cutout")
+    async def cutout_image(init_data: str = Form(""), image: UploadFile = File(...)):
+        """Вырезает рисунок нейросетью для студии. Отдаёт PNG с прозрачным фоном."""
+        try:
+            verify_init_data(settings.bot_token, init_data, settings.init_data_max_age)
+        except AuthError as e:
+            raise HTTPException(401, str(e)) from None
+        data = await image.read(MAX_CUTOUT_BYTES + 1)
+        if len(data) > MAX_CUTOUT_BYTES:
+            raise HTTPException(400, "Картинка больше 15 МБ")
+        try:
+            png = await asyncio.to_thread(cut_out, data)
+        except ImagingError as e:
+            raise HTTPException(400, str(e)) from None
+        if png is None:
+            raise HTTPException(503, "Нейросеть на сервере не установлена")
+        return Response(png, media_type="image/png")
 
     @app.post("/api/stickers/sets")
     async def sets(init_data: str = Form("")):

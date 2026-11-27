@@ -7,6 +7,7 @@ from pathlib import Path
 PREF_DEFAULTS = {
     "kind": "custom_emoji",  # что делать из картинки, присланной в чат: custom_emoji или regular
     "remove_bg": True,
+    "smart": True,  # вырезать нейросетью, а не по цвету фона
     "outline": True,
     "improve": True,
     "last": {},  # последний набор каждого типа: в него дописываем по умолчанию

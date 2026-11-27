@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 SET_LINK = re.compile(r"t\.me/(?:addemoji|addstickers)/(\w+)")
 MAX_PICK = 12
 KIND_LABEL ={"custom_emoji": "custom emoji", "regular": "стикеры"}
-TOGGLES = {"remove_bg": "Убирать фон", "outline": "Белая обводка", "improve": "Авто-улучшение"}
+TOGGLES = {"remove_bg": "Убирать фон", "smart": "Вырезать нейросетью", "outline": "Белая обводка", "improve": "Авто-улучшение"}
 
 HELP = (
     "Я делаю наборы стикеров и custom emoji из картинок.\n\n"
@@ -173,7 +173,9 @@ def build_router(settings: Settings, store: SetStore | None = None, prefs: PrefS
             try:
                 buf = io.BytesIO()
                 await bot.download(source, destination=buf)
-                png = await asyncio.to_thread(process, buf.getvalue(), kind, p["remove_bg"], p["outline"], p["improve"])
+                png = await asyncio.to_thread(
+                    process, buf.getvalue(), kind, p["remove_bg"], p["outline"], p["improve"], 10, p["smart"]
+                )
             except ImagingError as e:
                 await message.reply(str(e))
                 return

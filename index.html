@@ -162,6 +162,7 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
     <div class="card">
       <div class="toggle on" id="t-enhance"><div><div class="t">Авто-улучшение</div><div class="d">Растягивает контраст и усиливает блёклые цвета</div></div><div class="sw"></div></div>
       <div class="toggle" id="t-bg"><div><div class="t">Убрать фон</div><div class="d">Заливка от краёв: работает на однотонном фоне</div></div><div class="sw"></div></div>
+      <div class="toggle on" id="t-smart"><div><div class="t">Вырезать нейросетью</div><div class="d">Для цветного и сложного фона. Считает бот, пара секунд на картинку</div></div><div class="sw"></div></div>
       <div class="toggle" id="t-outline"><div><div class="t">Белая обводка</div><div class="d">Видно и на тёмной, и на светлой теме</div></div><div class="sw"></div></div>
       <div class="toggle" id="t-adaptive"><div><div class="t">Адаптивные эмодзи</div><div class="d">Одноцветные: Telegram сам перекрасит их под цвет текста темы</div></div><div class="sw"></div></div>
     </div>
@@ -262,12 +263,12 @@ const API = new URLSearchParams(location.search).get('api'); // адрес бэ�
 const LS_KEY = 'stickerbot.v2';
 const S = {
   mode: 'emoji', split: 'whole', cols: 3, rows: 3, autoRows: true, fit: 'contain',
-  enhance: true, bg: false, outline: false, adaptive: false,
+  enhance: true, bg: false, smart: true, outline: false, adaptive: false,
   bright: 0, contrast: 0, sat: 0, tol: 10,
   dark: 'off', rec: true, sort: true, theme: 'dark',
   layout: 'h', ms: 60, mx: 0, my: 0, mproc: true,
 };
-const PERSIST = ['mode', 'split', 'fit', 'enhance', 'outline', 'adaptive', 'dark', 'rec', 'sort', 'theme'];
+const PERSIST = ['mode', 'split', 'fit', 'enhance', 'bg', 'smart', 'outline', 'adaptive', 'dark', 'rec', 'sort', 'theme'];
 // Сколько клеток на самом деле: «целиком» — всегда одна.
 const dims = () => S.split === 'whole' ? { cols: 1, rows: 1 } : { cols: S.cols, rows: S.rows };
 try { Object.assign(S, JSON.parse(localStorage.getItem(LS_KEY) || '{}')); } catch (e) {}
@@ -331,7 +332,9 @@ chips('ch-dark', 'dark', both);
 chips('ch-layout', 'layout', () => { $('c-overlay').style.display = S.layout === 'o' ? 'block' : 'none'; scheduleMerge(); });
 toggle('t-autorows', 'autoRows', () => { autoRows(); scheduleBuild(); });
 toggle('t-enhance', 'enhance', both);
-toggle('t-bg', 'bg', () => { $('g-tol').style.display = S.bg ? 'block' : 'none'; both(); });
+toggle('t-bg', 'bg', () => { $('g-tol').style.display = S.bg ? 'block' : 'none'; $('t-smart').style.display = S.bg ? 'flex' : 'none'; both(); requestCut(); });
+toggle('t-smart', 'smart', () => { scheduleBuild(); requestCut(); });
+$('t-smart').style.display = S.bg ? 'flex' : 'none';
 toggle('t-outline', 'outline', both);
 toggle('t-adaptive', 'adaptive', scheduleBuild);
 toggle('t-rec', 'rec');
@@ -378,7 +381,8 @@ function showThumb(dropId, file) {
 }
 async function setMain(file) {
   const im = await loadImage(file); if (!im) return;
-  SRC = im; showThumb('drop-main', file);
+  SRC = im; SRC_CUT = null; CUT_STATE = ''; cutSeq++; showThumb('drop-main', file);
+  requestCut();
   if (file.type === 'image/gif') toast('GIF: пока берётся только первый кадр');
   limitGrid(); build();
 }
@@ -564,13 +568,13 @@ function shrink(src, w, h) {
 // находим сам рисунок и вписываем его в квадрат B×B с полями, чтобы влезла и обводка.
 // Возвращает null, если картинка непрозрачная: тогда работает обычное «заполнить/вписать».
 function cutout(B, outPx, adaptive) {
-  const s = Math.min(B / SRC.width, B / SRC.height);
-  const w = Math.max(1, Math.round(SRC.width * s)), h = Math.max(1, Math.round(SRC.height * s));
+  const s = Math.min(B / PIC.width, B / PIC.height);
+  const w = Math.max(1, Math.round(PIC.width * s)), h = Math.max(1, Math.round(PIC.height * s));
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const x = c.getContext('2d', { willReadFrequently: true });
-  x.imageSmoothingQuality = 'high'; x.drawImage(SRC, 0, 0, w, h);
+  x.imageSmoothingQuality = 'high'; x.drawImage(PIC, 0, 0, w, h);
   const d = x.getImageData(0, 0, w, h);
-  const info = processData(d, procOpts({ adaptive }));
+  const info = processData(d, procOpts({ adaptive, bg: PIC_BG }));
   const p = d.data;
   let x0 = w, y0 = h, x1 = -1, y1 = -1, clear = 0;
   for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) {
@@ -596,8 +600,31 @@ function procOpts(extra) {
 /* ---------- grid build ---------- */
 const WIDE = window.matchMedia('(min-width:900px)');
 WIDE.addEventListener('change', () => scheduleBuild());
+/* Вырезание нейросетью на стороне бота: справляется с цветным и сложным фоном.
+   Пока ответа нет или бот недоступен, работает обычное удаление одного цвета от краёв. */
+let SRC_CUT = null, CUT_STATE = '', cutSeq = 0; // CUT_STATE: '', 'wait', 'ok', 'fail'
+let PIC = null, PIC_BG = false;                  // что сейчас обрабатываем и нужно ли убирать фон по цвету
+const smartWanted = () => S.bg && S.smart && API && tg && tg.initData;
+async function requestCut() {
+  if (!SRC || !smartWanted() || SRC_CUT || CUT_STATE === 'wait') return;
+  const seq = ++cutSeq; CUT_STATE = 'wait'; updateMeta();
+  try {
+    const k = Math.min(1, 1024 / Math.max(SRC.width, SRC.height));
+    const c = document.createElement('canvas'); c.width = Math.round(SRC.width * k); c.height = Math.round(SRC.height * k);
+    const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(SRC, 0, 0, c.width, c.height);
+    const fd = new FormData(); fd.append('init_data', tg.initData); fd.append('image', await toBlob(c), 'image.png');
+    const r = await fetch(API.replace(/\/$/, '') + '/api/cutout', { method: 'POST', body: fd });
+    if (!r.ok) throw new Error(r.status);
+    const bmp = await createImageBitmap(await r.blob());
+    if (seq !== cutSeq) return; // пока ждали, загрузили другую картинку
+    SRC_CUT = bmp; CUT_STATE = 'ok';
+  } catch (e) { if (seq !== cutSeq) return; CUT_STATE = 'fail'; }
+  build();
+}
 function build() {
   if (!SRC) return;
+  const useCut = S.bg && S.smart && SRC_CUT;
+  PIC = useCut ? SRC_CUT : SRC; PIC_BG = S.bg && !useCut;
   const T = S.mode === 'emoji' ? 100 : 512;
   const { cols, rows } = dims();
   const W = cols * T, H = rows * T;
@@ -610,9 +637,9 @@ function build() {
   if (!big) {
     big = document.createElement('canvas'); big.width = W * ss; big.height = H * ss;
     const x = big.getContext('2d', { willReadFrequently: true });
-    drawFit(x, SRC, 0, 0, W * ss, H * ss, S.fit);
+    drawFit(x, PIC, 0, 0, W * ss, H * ss, S.fit);
     const d = x.getImageData(0, 0, W * ss, H * ss);
-    LAST_INFO = processData(d, procOpts({ adaptive }));
+    LAST_INFO = processData(d, procOpts({ adaptive, bg: PIC_BG }));
     x.putImageData(d, 0, 0);
   }
   if (outPx) big = addOutline(big, outPx);
@@ -652,6 +679,11 @@ function updateMeta() {
     (n === 1 ? 'одна штука' : `клеток: <b>${n}</b> (${cols}×${rows})`) + ` · размер: <b>${S.mode === 'emoji' ? '100×100' : '512×512'}</b>`,
     `тёмного: <b>${Math.round((i.darkShare || 0) * 100)}%</b>` + (i.darkFixed ? ' → <b>чёрное перекрашено в белое</b>'
       : i.darkShare > 0.3 && !(S.adaptive && S.mode === 'emoji') ? ' <span class="warn">— на тёмной теме может быть плохо видно: помогут «Чёрное → белое» или обводка</span>' : ''),
+    ...(S.bg ? ['фон: ' + (S.smart && SRC_CUT ? '<b>вырезан нейросетью</b>'
+      : !S.smart ? 'убран по цвету'
+      : CUT_STATE === 'wait' ? '<span class="warn">нейросеть вырезает… пока показан черновик по цвету</span>'
+      : CUT_STATE === 'fail' ? '<span class="warn">нейросеть не ответила, убран по цвету</span>'
+      : 'убран по цвету (нейросеть доступна, когда студия открыта из бота)')] : []),
     `лимит набора: <b>${lim}</b>` + (n > lim ? ' <span class="warn">— не влезет в один набор</span>' : ''),
   ];
   if (S.mode === 'sticker' && n > 1) lines.push('<span class="warn">стикеры приходят отдельными сообщениями, ровной сеткой они не встанут; для картинок из кусочков лучше custom emoji</span>');
@@ -779,7 +811,7 @@ function merge() {
 }
 $('b-mpng').onclick = async () => download(await toBlob($('merge-cv')), 'sticker_merge_512.png');
 $('b-mgrid').onclick = async () => {
-  SRC = await createImageBitmap($('merge-cv'));
+  SRC = await createImageBitmap($('merge-cv')); SRC_CUT = null; CUT_STATE = ''; cutSeq++;
   document.querySelector('.tab[data-tab="grid"]').click();
   const d = $('drop-main'); d.classList.add('has'); d.querySelectorAll('img,.big,.lbl').forEach(n => n.remove());
   const img = document.createElement('img'); img.src = $('merge-cv').toDataURL(); d.appendChild(img);
