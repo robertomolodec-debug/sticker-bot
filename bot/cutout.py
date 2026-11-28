@@ -23,7 +23,9 @@ PLAIN_TOL = 30       # насколько цвет должен совпасть
 MIN_HOLE_SHARE = 0.0004  # «окно» мельче этой доли картинки не трогаем
 HOLE_CONFIDENCE = 250    # средняя уверенность нейросети в области ниже этой — это фон, а не персонаж
 SURE = 252          # выше этого нейросеть уверена, что пиксель — персонаж: такие по цвету не вырезаем
-MIN_SUBJECT_SHARE = 0.03  # нейросеть отметила меньше этой доли кадра — считаем, что персонажа она не нашла
+CHROMA = 25         # разброс каналов цвета фона больше этого — фон цветной, а не белый/серый/чёрный
+EXACT_TOL = 10      # область совпадает с фоном «точно», если её типичное отличие от него меньше этого
+MIN_SUBJECT_SHARE =0.03  # нейросеть отметила меньше этой доли кадра — считаем, что персонажа она не нашла
 WHOLE_SHARE = 0.93        # в результате осталось больше этой доли кадра — фон по сути не убран
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 
@@ -117,7 +119,10 @@ def _refine_on_plain_background(img: Image.Image, raw: np.ndarray) -> np.ndarray
         ids = np.arange(1, n + 1)
         area = ndimage.sum(np.ones_like(raw, dtype=np.float32), holes, ids)
         conf = ndimage.mean(raw.astype(np.float32), holes, ids)
-        drop = ids[(area >= raw.size * MIN_HOLE_SHARE) & (conf < HOLE_CONFIDENCE)]
+        # На цветном фоне замкнутая область точно такого же цвета — почти наверняка фон, даже если
+        # нейросеть уверена в обратном. На белом, сером и чёрном так нельзя: это может быть мех или одежда.
+        exact = (int(bg.max()) - int(bg.min()) > CHROMA) & (ndimage.median(dist, holes, ids) < EXACT_TOL)
+        drop = ids[(area >= raw.size * MIN_HOLE_SHARE) & ((conf < HOLE_CONFIDENCE) | exact)]
         subject &= ~np.isin(holes, drop)
     if subject.sum() < 0.6 * (raw > 128).sum():
         return None  # что-то пошло не так: лучше оставить маску нейросети как есть
