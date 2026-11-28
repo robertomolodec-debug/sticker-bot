@@ -300,6 +300,100 @@ def test_chat_settings_let_you_pick_a_set():
     assert prefs.get(USER_ID)["last"] == {}
 
 
+def test_pins_from_a_group_go_to_one_set_per_board(tmp_path):
+    import asyncio
+    import io
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from bot.pins import BoardStore, board_from_caption, build_pins_router
+    from bot.store import PrefStore
+
+    assert board_from_caption("красиво #bakugan_art") == "bakugan art"
+    assert board_from_caption("Доска: FNAF\nописание") == "FNAF"
+    assert board_from_caption("просто текст") is None
+
+    buf = io.BytesIO()
+    art = Image.new("RGB", (120, 120), (255, 255, 255))
+    art.paste((200, 30, 30), (30, 30, 90, 90))
+    art.save(buf, "PNG")
+    picture = buf.getvalue()
+
+    class Bot(FakeBot):
+        def __init__(self):
+            super().__init__()
+            self.sets = {}
+
+        async def me(self):
+            return SimpleNamespace(username="my_bot")
+
+        async def download(self, source, destination):
+            destination.write(picture)
+
+        async def create_new_sticker_set(self, **kw):
+            self.sets[kw["name"]] = {"title": kw["title"], "n": len(kw["stickers"])}
+
+        async def add_sticker_to_set(self, **kw):
+            self.sets[kw["name"]]["n"] += 1
+
+        async def get_sticker_set(self, name):
+            return SimpleNamespace(title=self.sets[name]["title"], sticker_type="custom_emoji", stickers=[None] * self.sets[name]["n"])
+
+    bot, sets, prefs = Bot(), SetStore(), PrefStore()
+    prefs.set(USER_ID, "smart", False)
+    path = tmp_path / "boards.json"
+    router = build_pins_router(sets, prefs, BoardStore(path))
+    handlers = {h.callback.__name__: h.callback for h in router.message.handlers}
+    replies = []
+
+    def message(caption=None, user=USER_ID, **extra):
+        async def reply(text):
+            replies.append(text)
+        base = dict(
+            chat=SimpleNamespace(id=-100, title="Пины", type="supergroup"), from_user=SimpleNamespace(id=user), bot=bot,
+            caption=caption, media_group_id=None, is_topic_message=False, message_thread_id=None, reply_to_message=None,
+            photo=[SimpleNamespace(file_size=1000)], document=None, reply=reply,
+        )
+        return SimpleNamespace(**{**base, **extra})
+
+    asyncio.run(handlers["pin"](message("#fnaf")))
+    assert not bot.sets  # режим не включён: картинки в группе не трогаем
+
+    asyncio.run(handlers["pins"](message(), SimpleNamespace(args=None)))
+    asyncio.run(handlers["pins"](message(user=7), SimpleNamespace(args="off")))
+    assert "другой человек" in replies[-1]
+
+    import bot.stickers as stickers
+    clock = iter(range(1000, 2000))
+    stickers.time.time, real = (lambda: next(clock)), stickers.time.time
+    try:
+        asyncio.run(handlers["pin"](message("#fnaf")))
+        asyncio.run(handlers["pin"](message("Доска: Fnaf")))  # та же доска, другой регистр
+        asyncio.run(handlers["pin"](message("#bakugan", media_group_id="g1")))
+        asyncio.run(handlers["pin"](message(media_group_id="g1")))  # вторая картинка альбома без подписи
+        asyncio.run(handlers["pin"](message()))  # без подписи и темы: по названию группы
+        topic = dict(is_topic_message=True, message_thread_id=5,
+                     reply_to_message=SimpleNamespace(forum_topic_created=SimpleNamespace(name="Арты")))
+        asyncio.run(handlers["pin"](message(**topic)))
+    finally:
+        stickers.time.time = real
+
+    assert sorted((s["title"], s["n"]) for s in bot.sets.values()) == [("bakugan", 2), ("fnaf", 2), ("Арты", 1), ("Пины", 1)]
+    assert sum("Новый набор" in r for r in replies) == 4  # про добавление в готовый набор молчим
+    assert len(sets.list(USER_ID)) == 4
+    assert set(BoardStore(path).group(-100)["boards"]) == {"fnaf", "bakugan", "пины", "арты"}
+
+    full = next(name for name, s in bot.sets.items() if s["title"] == "fnaf")
+    bot.sets[full]["n"] = 200  # набор заполнен: следующая картинка открывает вторую часть
+    stickers.time.time = lambda: 5000
+    try:
+        asyncio.run(handlers["pin"](message("#fnaf")))
+    finally:
+        stickers.time.time = real
+    assert any(s["title"] == "fnaf 2" for s in bot.sets.values())
+
+
 def test_cors_only_for_studio_origin():
     c = client(FakeBot())
     pre = {"Access-Control-Request-Method": "POST"}

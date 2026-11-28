@@ -27,6 +27,8 @@ HELP = (
     "Что именно делать и в какой набор класть — в /settings.\n\n"
     "Точнее: открой студию. Там есть сетка из кусочков, склейка, ручные ползунки и превью.\n\n"
     "Если старого набора нет в списке, пришли мне ссылку на него.\n\n"
+    "Наборы по доскам: добавь меня администратором в группу, куда пересылаются пины, и напиши там /pins. "
+    "Каждая доска станет отдельным набором.\n\n"
     "Отправлять custom emoji в чаты может только пользователь с Premium, видят их все."
 )
 
@@ -159,7 +161,7 @@ def build_router(settings: Settings, store: SetStore | None = None, prefs: PrefS
         prefs.set_last(message.from_user.id, kind, name)
         await message.answer(f"Запомнил набор «{st.title}». Теперь картинки типа «{KIND_LABEL[kind]}» кладу в него.")
 
-    @router.message(F.photo | F.document.mime_type.startswith("image/"))
+    @router.message(F.chat.type == "private", F.photo | F.document.mime_type.startswith("image/"))
     async def picture(message: Message):
         """Картинка в чат: обрабатываем по настройкам и кладём в текущий набор."""
         uid, bot = message.from_user.id, message.bot

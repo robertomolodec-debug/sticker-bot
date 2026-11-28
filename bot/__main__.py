@@ -11,6 +11,7 @@ from . import cutout
 from .api import create_app
 from .config import load_settings
 from .handlers import build_router
+from .pins import BoardStore, build_pins_router
 from .store import PrefStore, SetStore
 
 
@@ -40,6 +41,7 @@ async def main() -> None:
     warmup = asyncio.create_task(asyncio.to_thread(cutout.available))
     warmup.add_done_callback(lambda t: logging.info("Нейросеть для вырезания: %s", "готова" if t.result() else "нет"))
     dp = Dispatcher()
+    dp.include_router(build_pins_router(store, prefs, BoardStore(data / "boards.json")))
     dp.include_router(build_router(settings, store, prefs))
 
     server = uvicorn.Server(
