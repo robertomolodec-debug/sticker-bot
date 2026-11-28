@@ -401,3 +401,92 @@ def test_cors_only_for_studio_origin():
     bad = c.options("/api/stickers/upload", headers={"Origin": "https://evil.example", **pre})
     assert ok.headers.get("access-control-allow-origin") == "https://x.github.io"
     assert "access-control-allow-origin" not in bad.headers
+
+
+def test_boards_from_the_archive_become_sets(tmp_path):
+    import asyncio
+    import sqlite3
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    import bot.stickers as stickers
+    from bot.archive import Archive, build_archive_router, build_board
+    from bot.store import PrefStore
+
+    root = tmp_path / "pinsort"
+    (root / "channel").mkdir(parents=True)
+    (root / "images").mkdir()
+    boards = [{"id": "b1", "name": "fnaf", "pins": 3, "post": True}, {"id": "b2", "name": "Sonic", "pins": 1, "post": True}]
+    (root / "channel" / "boards.json").write_text(json.dumps(boards), encoding="utf-8")
+    db = sqlite3.connect(root / "channel" / "state.db")
+    db.execute("CREATE TABLE pins(pin_id TEXT, board_id TEXT, created TEXT, status TEXT)")
+    rows = [("1", "b1", "a", "queued"), ("2", "b1", "b", "posted"), ("3", "b1", "c", "dup"), ("4", "b1", "d", "queued"), ("5", "b2", "e", "queued")]
+    db.executemany("INSERT INTO pins VALUES(?,?,?,?)", rows)
+    db.commit()
+    db.close()
+    art = Image.new("RGB", (120, 120), (255, 255, 255))
+    art.paste((200, 30, 30), (30, 30, 90, 90))
+    for pin in "1235":  # у пина 4 картинки на диске нет
+        art.save(root / "images" / f"{pin}.jpg")
+
+    class Bot(FakeBot):
+        def __init__(self):
+            super().__init__()
+            self.sets = {}
+
+        async def me(self):
+            return SimpleNamespace(username="my_bot")
+
+        async def create_new_sticker_set(self, **kw):
+            self.sets[kw["name"]] = {"title": kw["title"], "n": len(kw["stickers"])}
+
+        async def add_sticker_to_set(self, **kw):
+            self.sets[kw["name"]]["n"] += 1
+
+        async def get_sticker_set(self, name):
+            return SimpleNamespace(title=self.sets[name]["title"], sticker_type="custom_emoji", stickers=[None] * self.sets[name]["n"])
+
+    bot, sets, prefs = Bot(), SetStore(), PrefStore()
+    prefs.set(USER_ID, "smart", False)
+    archive = Archive(root, tmp_path / "archive.json")
+    assert archive.pins("b1") == ["1", "2"]
+    assert [b["name"] for b in archive.find("FNAF")] == ["fnaf"]
+
+    notes = []
+
+    async def report(text):
+        notes.append(text)
+
+    async def run(board):
+        return await build_board(bot, archive, sets, prefs, USER_ID, board, report, asyncio.Event())
+
+    clock = iter(range(1000, 2000))
+    stickers.time.time, real = (lambda: next(clock)), stickers.time.time
+    try:
+        assert asyncio.run(run(boards[0])) == 2
+        assert asyncio.run(run(boards[0])) == 0  # повторный запуск ничего не дублирует
+        (root / "images" / "4.jpg").write_bytes((root / "images" / "1.jpg").read_bytes())
+        assert asyncio.run(run(boards[0])) == 1  # новый пин дописывается в тот же набор
+        name = Archive(root, tmp_path / "archive.json").state["b1"]["set"]
+        bot.sets[name]["n"] = 200  # набор заполнен
+        archive.state["b1"]["done"].remove("1")
+        assert asyncio.run(run(boards[0])) == 1
+    finally:
+        stickers.time.time = real
+    assert sorted((s["title"], s["n"]) for s in bot.sets.values()) == [("fnaf", 200), ("fnaf 2", 1)]
+    assert len(notes) == 2 and len(sets.list(USER_ID)) == 2
+
+    router = build_archive_router(archive, USER_ID, sets, prefs)
+    cmd = router.message.handlers[0].callback
+    answers = []
+
+    async def answer(text):
+        answers.append(text)
+
+    asyncio.run(cmd(SimpleNamespace(from_user=SimpleNamespace(id=7), answer=answer, bot=bot), SimpleNamespace(args="fnaf")))
+    assert "не подключён" in answers[-1]  # чужому человеку архив не отдаём
+    asyncio.run(cmd(SimpleNamespace(from_user=SimpleNamespace(id=USER_ID), answer=answer, bot=bot), SimpleNamespace(args=None)))
+    assert "fnaf — 3 (наборов: 2" in answers[-1]
+    asyncio.run(cmd(SimpleNamespace(from_user=SimpleNamespace(id=USER_ID), answer=answer, bot=bot), SimpleNamespace(args="bakugan")))
+    assert "нет" in answers[-1]

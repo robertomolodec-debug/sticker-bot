@@ -9,6 +9,7 @@ from aiogram.types import BotCommand, MenuButtonDefault, MenuButtonWebApp, WebAp
 
 from . import cutout
 from .api import create_app
+from .archive import Archive, build_archive_router
 from .config import load_settings
 from .handlers import build_router
 from .pins import BoardStore, build_pins_router
@@ -36,12 +37,15 @@ async def main() -> None:
     await bot.set_my_commands([
         BotCommand(command="start", description="Что я умею и кнопка студии"),
         BotCommand(command="settings", description="Что делать с картинкой из чата"),
+        BotCommand(command="boards", description="Наборы из досок Pinterest"),
     ])
     # Нейросеть грузится несколько секунд: делаем это заранее, а не на первой картинке пользователя.
     warmup = asyncio.create_task(asyncio.to_thread(cutout.available))
     warmup.add_done_callback(lambda t: logging.info("Нейросеть для вырезания: %s", "готова" if t.result() else "нет"))
     dp = Dispatcher()
     dp.include_router(build_pins_router(store, prefs, BoardStore(data / "boards.json")))
+    archive = Archive(settings.pins_dir, data / "archive.json") if settings.pins_dir else None
+    dp.include_router(build_archive_router(archive, settings.pins_owner, store, prefs))
     dp.include_router(build_router(settings, store, prefs))
 
     server = uvicorn.Server(

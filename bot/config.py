@@ -14,6 +14,8 @@ class Settings:
     api_host: str = "127.0.0.1"
     api_port: int = 8080
     init_data_max_age: int = 24 * 3600
+    pins_dir: str = ""         # папка проекта pinsort с архивом Pinterest; пусто — команды /boards нет
+    pins_owner: int = 0        # чей это архив: только этому человеку бот собирает из него наборы
 
     @property
     def cors_origins(self) -> list[str]:
@@ -44,4 +46,6 @@ def load_settings() -> Settings:
         public_api_url=os.getenv("PUBLIC_API_URL", "").strip().rstrip("/"),
         api_host=os.getenv("API_HOST", "127.0.0.1").strip(),
         api_port=int(os.getenv("API_PORT", "8080")),
+        pins_dir=os.getenv("PINS_DIR", "").strip(),
+        pins_owner=int(os.getenv("PINS_OWNER", "0") or 0),
     )
