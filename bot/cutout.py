@@ -26,7 +26,10 @@ SURE = 252          # выше этого нейросеть уверена, ч�
 CHROMA = 25         # разброс каналов цвета фона больше этого — фон цветной, а не белый/серый/чёрный
 EXACT_TOL = 10      # область совпадает с фоном «точно», если её типичное отличие от него меньше этого
 MIN_SUBJECT_SHARE =0.03  # нейросеть отметила меньше этой доли кадра — считаем, что персонажа она не нашла
-WHOLE_SHARE = 0.93        # в результате осталось больше этой доли кадра — фон по сути не убран
+WHOLE_SHARE = 0.93
+BIGGEST_PIECE = 0.4   # меньшая доля самого крупного куска значит, что маска рассыпалась
+BORDER_CUT_FILL = 0.7   # вырезанное по цвету рамки должно занимать хотя бы такую долю своего залитого силуэта
+BORDER_CUT_MAX = 0.85  # вырезание по цвету рамки, оставившее больше, считаем неудачей
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 
 _session = None
@@ -167,6 +170,44 @@ def _fill_holes(img: Image.Image, raw: np.ndarray, m: np.ndarray) -> np.ndarray:
     return np.where(fill, 255, m)
 
 
+def _scattered(kept: np.ndarray) -> bool:
+    """Маска рассыпалась на клочки: самый большой кусок меньше половины всего оставленного."""
+    labels, n = ndimage.label(kept)
+    if n < 2:
+        return False
+    return ndimage.sum(kept, labels, np.arange(1, n + 1)).max() < BIGGEST_PIECE * kept.sum()
+
+
+def _cut_by_border(img: Image.Image) -> np.ndarray | None:
+    """Вырезает по цвету фона, без нейросети: фон — ровный цвет рамки и всё того же цвета, что связано с краем.
+
+    Нужен для того, что нейросеть за персонажа не считает: пиксель-арт, значки, тёмный рисунок на чёрном.
+    """
+    rgb = np.asarray(img.convert("RGB")).astype(np.int16)
+    h, w = rgb.shape[:2]
+    t = max(2, min(h, w) // 50)
+    frame = np.concatenate([rgb[:t].reshape(-1, 3), rgb[-t:].reshape(-1, 3), rgb[:, :t].reshape(-1, 3), rgb[:, -t:].reshape(-1, 3)])
+    bg = np.median(frame, axis=0)
+    if np.percentile(np.sqrt(((frame - bg) ** 2).sum(axis=1)), 90) > UNIFORM_SPREAD:
+        return None
+    subject = ~_flood(np.sqrt(((rgb - bg) ** 2).sum(axis=2)) < PLAIN_TOL)
+    labels, n = ndimage.label(subject)
+    if n:
+        area = ndimage.sum(subject, labels, np.arange(1, n + 1))
+        subject = np.isin(labels, np.flatnonzero(area >= area.max() * 0.02) + 1)  # без мусора и подписей в углу
+    if not MIN_SUBJECT_SHARE < subject.mean() < BORDER_CUT_MAX or _scattered(subject):
+        return None
+    # Рисунок сам цвета фона (чёрный персонаж на чёрном): заливка прошла внутрь, остались одни контуры.
+    # Проверяем на уменьшенной маске: если замкнуть щели и залить нутро, площадь вырастает почти вдвое.
+    step = max(1, min(h, w) // 128)
+    small = subject[::step, ::step]
+    solid = ndimage.binary_fill_holes(ndimage.binary_closing(np.pad(small, 12), iterations=10))
+    if small.sum() < BORDER_CUT_FILL * solid.sum():
+        return None
+    alpha = Image.fromarray(np.where(subject, 255, 0).astype(np.uint8), "L")
+    return np.asarray(alpha.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(0.7)))
+
+
 def cut(img: Image.Image) -> Image.Image | None:
     """Картинка с прозрачным фоном или None, если нейросети нет."""
     mask = subject_mask(img)
@@ -175,17 +216,25 @@ def cut(img: Image.Image) -> Image.Image | None:
     out = img.convert("RGBA")
     raw = np.asarray(mask)
     m = _refine_on_plain_background(out, raw)
-    if m is None and (raw >= HAZE_LOW).mean() < MIN_SUBJECT_SHARE:
-        # Нейросеть не нашла персонажа (крупный план во весь кадр, тёмная картинка), а фон пёстрый,
-        # и поправить маску нечем. Остались бы одни обрывки, поэтому картинку не трогаем и сообщаем об этом.
-        out.info["whole"] = True
-        return out
-    if m is None:
+    busy = m is None
+    found = (raw >= HAZE_LOW).mean() >= MIN_SUBJECT_SHARE
+    if busy and found:
         # Нейросеть оставляет вокруг рисунка полупрозрачный «туман». Обводка превращает его в белые
         # пятна за пределами персонажа, поэтому край делаем резким: слабое — в ноль, сильное — в 255.
         m = np.clip((raw.astype(np.float32) - HAZE_LOW) * 255 / (HAZE_HIGH - HAZE_LOW), 0, 255)
         m = _fill_holes(out, raw, m)
-    alpha = np.minimum(m, np.asarray(out.getchannel("A"))).astype(np.uint8)
-    out.putalpha(Image.fromarray(alpha, "L"))
-    out.info["whole"] = bool((alpha > 128).mean() > WHOLE_SHARE)  # вырезать оказалось нечего
+    given = np.asarray(out.getchannel("A"))
+    whole = m is None
+    if not whole:
+        kept = np.minimum(m, given) > 128
+        whole = kept.mean() > WHOLE_SHARE or (busy and _scattered(kept))
+    if whole:
+        # Нейросеть не нашла персонажа или нашла одни обрывки (крупный план, тёмная картинка, коллаж).
+        # Если по краю картинки идёт ровный цвет, вырезаем по нему; иначе картинку не трогаем и сообщаем об этом.
+        m = _cut_by_border(out)
+        if m is None:
+            out.info["whole"] = True
+            return out
+    out.putalpha(Image.fromarray(np.minimum(m, given).astype(np.uint8), "L"))
+    out.info["whole"] = False
     return out
