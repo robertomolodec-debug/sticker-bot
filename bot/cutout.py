@@ -22,6 +22,10 @@ MODEL_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet
 PRECISE_PATH = MODEL_PATH.with_name("birefnet-lite.onnx")
 PRECISE_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx"
 PRECISE_RETRY_AFTER = 600  # после отказа точной модели столько секунд к ней не обращаемся
+# Общая модель (IS-Net DIS general, та же, что «Нейро» в Стирателе): фото, предметы и не-аниме рисунки
+# вроде Соника, которых аниме-модель не видит. Файл собран из данных @imgly/background-removal 1.7.0.
+GENERAL_PATH = MODEL_PATH.with_name("isnet-general.onnx")
+MODELS = ("auto", "anime", "general", "precise")  # что можно попросить у cut()
 SIDE = 1024
 HAZE_LOW, HAZE_HIGH = 110, 200  # уверенность нейросети: ниже — фон, выше — рисунок
 UNIFORM_SPREAD = 28  # насколько цвет фона может гулять, чтобы считать его однотонным
@@ -40,6 +44,8 @@ MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 _session = None
+_general = None
+_general_failed = False
 _precise = None
 _precise_retry = 0.0
 _failed = False
@@ -76,6 +82,39 @@ def available() -> bool:
         return _load() is not None
 
 
+def _general_mask(img: Image.Image) -> np.ndarray | None:
+    """Маска общей модели (0..1) или None, если файла нет."""
+    global _general, _general_failed
+    if _general_failed or not GENERAL_PATH.exists():
+        return None
+    try:
+        if _general is None:
+            import onnxruntime as ort
+
+            _general = ort.InferenceSession(str(GENERAL_PATH), providers=["CPUExecutionProvider"])
+        # Препроцессинг как в @imgly/background-removal: (x − 128) / 256, выход уже 0..1.
+        rgb = np.asarray(img.convert("RGB").resize((SIDE, SIDE), Image.BILINEAR), dtype=np.float32)
+        tensor = ((rgb - 128) / 256).transpose(2, 0, 1)[None].astype(np.float32)
+        pred = _general.run(None, {_general.get_inputs()[0].name: tensor})[0][0, 0]
+        return np.clip(pred, 0, 1)
+    except Exception as e:
+        _general_failed = True
+        log.warning("Общая модель недоступна: %s", str(e)[:200])
+        return None
+
+
+def _anime_mask(img: Image.Image) -> np.ndarray | None:
+    session = _load()
+    if session is None:
+        return None
+    rgb = np.asarray(img.convert("RGB").resize((SIDE, SIDE), Image.LANCZOS), dtype=np.float32)
+    rgb = rgb / max(float(rgb.max()), 1e-6)
+    tensor = ((rgb - MEAN).transpose(2, 0, 1))[None].astype(np.float32)
+    pred = session.run(None, {session.get_inputs()[0].name: tensor})[0][0, 0]
+    lo, hi = float(pred.min()), float(pred.max())
+    return (pred - lo) / max(hi - lo, 1e-6)
+
+
 def _precise_mask(img: Image.Image) -> np.ndarray | None:
     """Маска точной модели (BiRefNet) или None, если её нет или ей сейчас не хватило памяти."""
     global _precise, _precise_retry
@@ -99,20 +138,26 @@ def _precise_mask(img: Image.Image) -> np.ndarray | None:
         return None
 
 
-def subject_mask(img: Image.Image) -> Image.Image | None:
-    """Маска рисунка (L, размер как у картинки): 255 — рисунок, 0 — фон. None, если нейросети нет."""
+def subject_mask(img: Image.Image, model: str = "auto") -> Image.Image | None:
+    """Маска рисунка (L, размер как у картинки): 255 — рисунок, 0 — фон. None, если нейросети нет.
+
+    model: "precise" (BiRefNet), "anime", "general" или "auto" — точная, если есть, иначе аниме.
+    Если выбранной модели нет, берётся следующая доступная.
+    """
+    order = {
+        "auto": (_precise_mask, _anime_mask),
+        "precise": (_precise_mask, _anime_mask),
+        "anime": (_anime_mask,),
+        "general": (_general_mask, _anime_mask),
+    }.get(model, (_precise_mask, _anime_mask))
     with _lock:
-        pred = _precise_mask(img)
+        pred = None
+        for fn in order:
+            pred = fn(img)
+            if pred is not None:
+                break
         if pred is None:
-            session = _load()
-            if session is None:
-                return None
-            rgb = np.asarray(img.convert("RGB").resize((SIDE, SIDE), Image.LANCZOS), dtype=np.float32)
-            rgb = rgb / max(float(rgb.max()), 1e-6)
-            tensor = ((rgb - MEAN).transpose(2, 0, 1))[None].astype(np.float32)
-            pred = session.run(None, {session.get_inputs()[0].name: tensor})[0][0, 0]
-            lo, hi = float(pred.min()), float(pred.max())
-            pred = (pred - lo) / max(hi - lo, 1e-6)
+            return None
     mask = Image.fromarray((pred * 255).astype(np.uint8), "L")
     return mask.resize(img.size, Image.LANCZOS)
 
@@ -242,11 +287,28 @@ def _cut_by_border(img: Image.Image) -> np.ndarray | None:
     return np.asarray(alpha.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(0.7)))
 
 
-def cut(img: Image.Image) -> Image.Image | None:
-    """Картинка с прозрачным фоном или None, если нейросети нет."""
-    mask = subject_mask(img)
+def cut(img: Image.Image, model: str = "auto") -> Image.Image | None:
+    """Картинка с прозрачным фоном или None, если нейросети нет.
+
+    model — см. subject_mask. В режиме "auto", если основная модель персонажа не нашла
+    (Соник, предметы — их аниме-модель не видит), пробуем общую модель, и только потом
+    вырезание по цвету рамки.
+    """
+    mask = subject_mask(img, model)
     if mask is None:
         return None
+    out = _cut_with_mask(img, mask)
+    if out.info.get("whole") and model == "auto" and GENERAL_PATH.exists():
+        general = subject_mask(img, "general")
+        if general is not None:
+            second = _cut_with_mask(img, general, border_fallback=False)
+            if not second.info.get("whole"):
+                second.info["model"] = "general"
+                return second
+    return out
+
+
+def _cut_with_mask(img: Image.Image, mask: Image.Image, border_fallback: bool = True) -> Image.Image:
     out = img.convert("RGBA")
     raw = np.asarray(mask)
     m = _refine_on_plain_background(out, raw)
@@ -265,7 +327,7 @@ def cut(img: Image.Image) -> Image.Image | None:
     if whole:
         # Нейросеть не нашла персонажа или нашла одни обрывки (крупный план, тёмная картинка, коллаж).
         # Если по краю картинки идёт ровный цвет, вырезаем по нему; иначе картинку не трогаем и сообщаем об этом.
-        m = _cut_by_border(out)
+        m = _cut_by_border(out) if border_fallback else None
         if m is None:
             out.info["whole"] = True
             return out

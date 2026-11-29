@@ -98,8 +98,11 @@ def create_app(
         return {"ok": True, "link": link, "count": len(loaded)}
 
     @app.post("/api/cutout")
-    async def cutout_image(init_data: str = Form(""), image: UploadFile = File(...)):
-        """Вырезает рисунок нейросетью для студии. Отдаёт PNG с прозрачным фоном."""
+    async def cutout_image(init_data: str = Form(""), image: UploadFile = File(...), model: str = Form("auto")):
+        """Вырезает рисунок нейросетью для студии. Отдаёт PNG с прозрачным фоном.
+
+        model: auto (точная → аниме → общая, если персонажа не нашли) | anime | general | precise.
+        """
         try:
             verify_init_data(settings.bot_token, init_data, settings.init_data_max_age)
         except AuthError as e:
@@ -108,7 +111,7 @@ def create_app(
         if len(data) > MAX_CUTOUT_BYTES:
             raise HTTPException(400, "Картинка больше 15 МБ")
         try:
-            png = await asyncio.to_thread(cut_out, data)
+            png = await asyncio.to_thread(cut_out, data, model)
         except ImagingError as e:
             raise HTTPException(400, str(e)) from None
         if png is None:

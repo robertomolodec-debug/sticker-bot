@@ -128,14 +128,17 @@ def _png(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def cut_out(data: bytes) -> bytes | None:
-    """Для студии: вырезает рисунок нейросетью и отдаёт PNG с прозрачным фоном. None, если нейросети нет."""
+def cut_out(data: bytes, model: str = "auto") -> bytes | None:
+    """Для студии: вырезает рисунок нейросетью и отдаёт PNG с прозрачным фоном. None, если нейросети нет.
+
+    model — "auto" | "anime" | "general" | "precise" (см. cutout.subject_mask).
+    """
     try:
         img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGBA")
     except Exception:
         raise ImagingError("Не смог прочитать картинку") from None
     img.thumbnail((MAX_SOURCE, MAX_SOURCE), Image.LANCZOS)
-    out = cutout.cut(img)
+    out = cutout.cut(img, model if model in cutout.MODELS else "auto")
     if out is None:
         return None
     buf = io.BytesIO()

@@ -170,7 +170,13 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:2px;b
     <div class="card">
       <div class="toggle on" id="t-enhance"><div><div class="t">Авто-улучшение</div><div class="d">Растягивает контраст и усиливает блёклые цвета</div></div><div class="sw"></div></div>
       <div class="toggle" id="t-bg"><div><div class="t">Убрать фон</div><div class="d">Заливка от краёв: работает на однотонном фоне</div></div><div class="sw"></div></div>
-      <div class="toggle on" id="t-smart"><div><div class="t">Вырезать нейросетью</div><div class="d">Для цветного и сложного фона. Считает бот, пара секунд на картинку</div></div><div class="sw"></div></div>
+      <div class="toggle on" id="t-smart"><div><div class="t">Вырезать нейросетью</div><div class="d">Для цветного и сложного фона. Считает бот: точная модель ~20 с, остальные пара секунд</div></div><div class="sw"></div></div>
+      <div class="chips" id="ch-model" style="margin:6px 0 4px">
+        <div class="chip active" data-v="auto">авто</div>
+        <div class="chip" data-v="precise">точная</div>
+        <div class="chip" data-v="anime">аниме</div>
+        <div class="chip" data-v="general">общая</div>
+      </div>
       <div class="toggle" id="t-outline"><div><div class="t">Белая обводка</div><div class="d">Видно и на тёмной, и на светлой теме</div></div><div class="sw"></div></div>
       <div class="toggle" id="t-adaptive"><div><div class="t">Адаптивные эмодзи</div><div class="d">Одноцветные: Telegram сам перекрасит их под цвет текста темы</div></div><div class="sw"></div></div>
     </div>
@@ -273,12 +279,12 @@ const API = new URLSearchParams(location.search).get('api'); // адрес бэ�
 const LS_KEY = 'stickerbot.v2';
 const S = {
   mode: 'emoji', split: 'whole', cols: 3, rows: 3, autoRows: true, fit: 'contain',
-  enhance: true, bg: false, smart: true, outline: false, adaptive: false,
+  enhance: true, bg: false, smart: true, model: 'auto', outline: false, adaptive: false,
   bright: 0, contrast: 0, sat: 0, tol: 10,
   dark: 'off', rec: true, sort: true, theme: 'dark',
   layout: 'h', ms: 60, mx: 0, my: 0, mproc: true,
 };
-const PERSIST = ['mode', 'split', 'fit', 'enhance', 'bg', 'smart', 'outline', 'adaptive', 'dark', 'rec', 'sort', 'theme'];
+const PERSIST = ['mode', 'split', 'fit', 'enhance', 'bg', 'smart', 'model', 'outline', 'adaptive', 'dark', 'rec', 'sort', 'theme'];
 // Сколько клеток на самом деле: «целиком» — всегда одна.
 const dims = () => S.split === 'whole' ? { cols: 1, rows: 1 } : { cols: S.cols, rows: S.rows };
 try { Object.assign(S, JSON.parse(localStorage.getItem(LS_KEY) || '{}')); } catch (e) {}
@@ -342,9 +348,14 @@ chips('ch-dark', 'dark', both);
 chips('ch-layout', 'layout', () => { $('c-overlay').style.display = S.layout === 'o' ? 'block' : 'none'; scheduleMerge(); });
 toggle('t-autorows', 'autoRows', () => { autoRows(); scheduleBuild(); });
 toggle('t-enhance', 'enhance', both);
-toggle('t-bg', 'bg', () => { $('g-tol').style.display = S.bg ? 'block' : 'none'; $('t-smart').style.display = S.bg ? 'flex' : 'none'; both(); requestCut(); });
-toggle('t-smart', 'smart', () => { scheduleBuild(); requestCut(); });
+// Выбор модели виден, только когда фон убирает нейросеть.
+const syncModel = () => { $('ch-model').style.display = S.bg && S.smart ? 'flex' : 'none'; };
+toggle('t-bg', 'bg', () => { $('g-tol').style.display = S.bg ? 'block' : 'none'; $('t-smart').style.display = S.bg ? 'flex' : 'none'; syncModel(); both(); requestCut(); });
+toggle('t-smart', 'smart', () => { syncModel(); scheduleBuild(); requestCut(); });
 $('t-smart').style.display = S.bg ? 'flex' : 'none';
+// Другая модель — другой результат: старый вырез выбрасываем и просим новый.
+chips('ch-model', 'model', () => { SRC_CUT = null; CUT_STATE = ''; cutSeq++; scheduleBuild(); requestCut(); });
+syncModel();
 toggle('t-outline', 'outline', both);
 toggle('t-adaptive', 'adaptive', scheduleBuild);
 toggle('t-rec', 'rec');
@@ -633,7 +644,7 @@ async function requestCut() {
     const k = Math.min(1, 1024 / Math.max(SRC.width, SRC.height));
     const c = document.createElement('canvas'); c.width = Math.round(SRC.width * k); c.height = Math.round(SRC.height * k);
     const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(SRC, 0, 0, c.width, c.height);
-    const fd = new FormData(); fd.append('init_data', tg.initData); fd.append('image', await toBlob(c), 'image.png');
+    const fd = new FormData(); fd.append('init_data', tg.initData); fd.append('image', await toBlob(c), 'image.png'); fd.append('model', S.model);
     const r = await fetch(API.replace(/\/$/, '') + '/api/cutout', { method: 'POST', body: fd });
     if (!r.ok) throw new Error(r.status);
     const bmp = await createImageBitmap(await r.blob());
@@ -703,7 +714,7 @@ function updateMeta() {
     (n === 1 ? 'одна штука' : `клеток: <b>${n}</b> (${cols}×${rows})`) + ` · размер: <b>${S.mode === 'emoji' ? '100×100' : '512×512'}</b>`,
     `тёмного: <b>${Math.round((i.darkShare || 0) * 100)}%</b>` + (i.darkFixed ? ' → <b>чёрное перекрашено в белое</b>'
       : i.darkShare > 0.3 && !(S.adaptive && S.mode === 'emoji') ? ' <span class="warn">— на тёмной теме может быть плохо видно: помогут «Чёрное → белое» или обводка</span>' : ''),
-    ...(S.bg ? ['фон: ' + (S.smart && SRC_CUT ? '<b>вырезан нейросетью</b>'
+    ...(S.bg ? ['фон: ' + (S.smart && SRC_CUT ? `<b>вырезан нейросетью</b> (${{ auto: 'авто', precise: 'точная', anime: 'аниме', general: 'общая' }[S.model] || S.model})`
       : !S.smart ? 'убран по цвету'
       : CUT_STATE === 'wait' ? '<span class="warn">нейросеть вырезает… пока показан черновик по цвету</span>'
       : CUT_STATE === 'fail' ? '<span class="warn">нейросеть не ответила, убран по цвету</span>'
