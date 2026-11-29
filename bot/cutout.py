@@ -6,6 +6,7 @@
 """
 import logging
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -16,6 +17,11 @@ from scipy import ndimage
 log = logging.getLogger(__name__)
 MODEL_PATH = Path(__file__).resolve().parent.parent / "data" / "models" / "isnet-anime.onnx"
 MODEL_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-anime.onnx"
+# Точная модель (BiRefNet): видит чёрную одежду на тёмном фоне и сложные сцены, но в несколько раз медленнее
+# и требует много памяти. Если файл лежит рядом — пробуем её первой, при отказе работает быстрая IS-Net.
+PRECISE_PATH = MODEL_PATH.with_name("birefnet-lite.onnx")
+PRECISE_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx"
+PRECISE_RETRY_AFTER = 600  # после отказа точной модели столько секунд к ней не обращаемся
 SIDE = 1024
 HAZE_LOW, HAZE_HIGH = 110, 200  # уверенность нейросети: ниже — фон, выше — рисунок
 UNIFORM_SPREAD = 28  # насколько цвет фона может гулять, чтобы считать его однотонным
@@ -31,8 +37,11 @@ BIGGEST_PIECE = 0.4   # меньшая доля самого крупного к
 BORDER_CUT_FILL = 0.7   # вырезанное по цвету рамки должно занимать хотя бы такую долю своего залитого силуэта
 BORDER_CUT_MAX = 0.85  # вырезание по цвету рамки, оставившее больше, считаем неудачей
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 _session = None
+_precise = None
+_precise_retry = 0.0
 _failed = False
 _lock = threading.Lock()  # модель тяжёлая: картинки идут по одной
 
@@ -67,18 +76,43 @@ def available() -> bool:
         return _load() is not None
 
 
+def _precise_mask(img: Image.Image) -> np.ndarray | None:
+    """Маска точной модели (BiRefNet) или None, если её нет или ей сейчас не хватило памяти."""
+    global _precise, _precise_retry
+    if not PRECISE_PATH.exists() or time.monotonic() < _precise_retry:
+        return None
+    try:
+        if _precise is None:
+            import onnxruntime as ort
+
+            options = ort.SessionOptions()
+            options.enable_cpu_mem_arena = False  # иначе модель держит гигабайты памяти между картинками
+            options.enable_mem_pattern = False
+            _precise = ort.InferenceSession(str(PRECISE_PATH), options, providers=["CPUExecutionProvider"])
+        rgb = np.asarray(img.convert("RGB").resize((SIDE, SIDE), Image.LANCZOS), dtype=np.float32) / 255
+        tensor = ((rgb - MEAN) / STD).transpose(2, 0, 1)[None].astype(np.float32)
+        pred = _precise.run(None, {_precise.get_inputs()[0].name: tensor})[-1][0, 0]
+        return 1 / (1 + np.exp(-pred))
+    except Exception as e:  # чаще всего не хватило памяти: какое-то время работаем на быстрой модели
+        _precise_retry = time.monotonic() + PRECISE_RETRY_AFTER
+        log.warning("Точная модель недоступна, вырезаю быстрой: %s", str(e)[:200])
+        return None
+
+
 def subject_mask(img: Image.Image) -> Image.Image | None:
     """Маска рисунка (L, размер как у картинки): 255 — рисунок, 0 — фон. None, если нейросети нет."""
     with _lock:
-        session = _load()
-        if session is None:
-            return None
-        rgb = np.asarray(img.convert("RGB").resize((SIDE, SIDE), Image.LANCZOS), dtype=np.float32)
-        rgb = rgb / max(float(rgb.max()), 1e-6)
-        tensor = ((rgb - MEAN).transpose(2, 0, 1))[None].astype(np.float32)
-        pred = session.run(None, {session.get_inputs()[0].name: tensor})[0][0, 0]
-    lo, hi = float(pred.min()), float(pred.max())
-    pred = (pred - lo) / max(hi - lo, 1e-6)
+        pred = _precise_mask(img)
+        if pred is None:
+            session = _load()
+            if session is None:
+                return None
+            rgb = np.asarray(img.convert("RGB").resize((SIDE, SIDE), Image.LANCZOS), dtype=np.float32)
+            rgb = rgb / max(float(rgb.max()), 1e-6)
+            tensor = ((rgb - MEAN).transpose(2, 0, 1))[None].astype(np.float32)
+            pred = session.run(None, {session.get_inputs()[0].name: tensor})[0][0, 0]
+            lo, hi = float(pred.min()), float(pred.max())
+            pred = (pred - lo) / max(hi - lo, 1e-6)
     mask = Image.fromarray((pred * 255).astype(np.uint8), "L")
     return mask.resize(img.size, Image.LANCZOS)
 
